@@ -1,0 +1,26 @@
+{
+  "name": "sakib-personal-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --config wrangler.local.jsonc",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "manual:pdf": "node scripts/build-deployment-pdf.mjs",
+    "verify": "npm test && npm run typecheck && wrangler deploy --dry-run && npm audit --omit=dev && git diff --check"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "marked": "^18.4.4",
+    "pdfkit": "^0.21.0",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4",
+    "unpdf": "^3.1.0"
+  }
+}

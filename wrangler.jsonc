@@ -1,0 +1,48 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sakib-personal-agent",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-23",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "ai": { "binding": "AI" },
+  "r2_buckets": [
+    { "binding": "PROFILE_ASSETS", "bucket_name": "sakib-personal-agent-assets" }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "AGENT_STATE", "class_name": "PersonalAgentState" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PersonalAgentState"] }
+  ],
+  "triggers": {
+    "crons": ["0 2 * * *", "0 8 * * *", "0 14 * * *"]
+  },
+  "vars": {
+    "AGENT_ENABLED": "false",
+    "PAID_FAILOVER_ENABLED": "false",
+    "FREE_FALLBACK_A_ENABLED": "false",
+    "FREE_FALLBACK_B_ENABLED": "false",
+    "CLOUDFLARE_DAILY_NEURON_LIMIT": "10000",
+    "CLOUDFLARE_SWITCH_THRESHOLD": "8000",
+    "CLOUDFLARE_ESTIMATED_NEURONS_PER_REQUEST": "500",
+    "AI_MAX_OUTPUT_TOKENS": "800",
+    "AI_REQUEST_TIMEOUT_MS": "12000",
+    "FREE_FALLBACK_A_DAILY_REQUEST_LIMIT": "10",
+    "FREE_FALLBACK_B_DAILY_REQUEST_LIMIT": "10",
+    "PAID_PROVIDER_DAILY_REQUEST_LIMIT": "20",
+    "PAID_DAILY_COST_LIMIT_USD": "2",
+    "PAID_ESTIMATED_COST_PER_REQUEST_USD": "0.02",
+    "MIN_PROJECT_VALUE_BDT": "50000",
+    "MIN_MONTHLY_SALARY_BDT": "50000",
+    "MAX_MONTHLY_SALARY_BDT": "150000",
+    "DEFAULT_TIMEZONE": "Asia/Dhaka",
+    "WHATSAPP_GRAPH_API_VERSION": "v27.0",
+    "EMAIL_ENABLED": "false",
+    "EMAIL_FROM": "",
+    "REQUIRE_AUTH": "true",
+    "PUBLIC_JOB_FEEDS": ""
+  }
+}
