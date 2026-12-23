@@ -312,7 +312,7 @@ export default {
         const body = await request.json() as { envelope?: unknown; passphrase?: unknown };
         const decrypted = await decryptBackup(body?.envelope, body?.passphrase);
         const result = await restoreBackupPayload(env, decrypted);
-        return json({ ok: true, restored: result.restored, note: "R2 document bytes, jobs, usage, provider health, and audit events are excluded from encrypted state backups." });
+        return json({ ok: true, restored: result.restored, note: "Google Drive document files, jobs, usage, provider health, and audit events are excluded from encrypted state backups." });
       } catch (error) { return json({ error: error instanceof Error ? error.message : "Backup restore failed" }, 400); }
     }
     return json({ error: "Not found" }, 404);

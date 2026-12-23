@@ -155,7 +155,7 @@ export async function exportBackupPayload(env: Env): Promise<BackupPayload> {
     version: 1,
     exportedAt: new Date().toISOString(),
     includedKeys: [...BACKUP_CATEGORIES],
-    excludedKeys: ["documents (R2 bytes and metadata)", "auditEvents", "usage", "providerHealth", "agentRuns", "agentJobs", "rateLimits", "loginAttempts", "telegramUpdates"],
+    excludedKeys: ["documents (Google Drive files and metadata)", "auditEvents", "usage", "providerHealth", "agentRuns", "agentJobs", "rateLimits", "loginAttempts", "telegramUpdates"],
     data
   };
 }

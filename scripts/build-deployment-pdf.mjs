@@ -88,7 +88,7 @@ function drawDiagram(kind) {
     card(x, top + 25, 114, 50, "Owner\nPhone / browser / Telegram", "#e8f5e9");
     card(x + 160, top + 15, 168, 70, "Cloudflare Worker\nDashboard, API, auth, guardrails", "#eaf2fb");
     card(x + w - 126, top, 126, 42, "SQLite Durable Object\nProfile + workflows", "#fff4d6");
-    card(x + w - 126, top + 52, 126, 42, "Private R2\nDocument bytes", "#f3e8ff");
+    card(x + w - 126, top + 52, 126, 42, "Google Drive\nDocument files", "#f3e8ff");
     card(x + 160, top + 105, 168, 42, "Workers AI -> A/B -> paid", "#f3e8ff");
     card(x, top + 105, 114, 42, "Cron + approved feeds", "#e8f5e9");
     arrow(x + 114, top + 50, x + 160, top + 50);
@@ -148,7 +148,7 @@ function drawDiagram(kind) {
     });
     doc.y = top + 88;
     textBlock(
-      "Not included: R2 document bytes/metadata, secrets, jobs, provider usage/health, run and audit history. Save document files separately; store the passphrase apart from the backup.",
+      "Not included: Google Drive document files/metadata, secrets, jobs, provider usage/health, run and audit history. Save document files separately; store the passphrase apart from the backup.",
       { size: 8.2, color: "#4a5d70", width: w }
     );
   }
