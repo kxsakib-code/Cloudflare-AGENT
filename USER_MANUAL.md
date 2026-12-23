@@ -35,7 +35,7 @@ Read top to bottom. **Blue** = local/developer work, **amber** = decision gate, 
 
 ```mermaid
 flowchart TD
-    S0["Stage 0 - Prepare<br/>Node.js 22+ and npm installed<br/>open the project folder"] --> S1["Stage 1 - Install<br/>npm ci<br/>copy .dev.vars.example to .dev.vars"]
+    S0["Stage 0 - Prepare<br/>Node.js 22.19+ and npm installed<br/>open the project folder"] --> S1["Stage 1 - Install<br/>npm ci<br/>copy .dev.vars.example to .dev.vars"]
     S1 --> S2["Stage 2 - Configure locally<br/>set a unique ADMIN_TOKEN in .dev.vars<br/>keep provider and paid flags false"]
     S2 --> S3["Stage 3 - Verify locally<br/>npm run verify twice<br/>npm run dev"]
     S3 --> S4{"Local verification and first-run<br/>smoke tests pass?"}
@@ -159,7 +159,7 @@ Full details for each stage are in sections 3–8; backup, rollback, and shutdow
 
 ## 3. Local setup and safe first test
 
-Prerequisites: Node.js 22 or newer and npm. From the project directory:
+Prerequisites: Node.js 22.19 or newer and npm. From the project directory:
 
 ```bash
 npm ci

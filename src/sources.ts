@@ -81,7 +81,7 @@ export function isPublicFeedHostname(hostname: string): boolean {
   if (a === 169 && b === 254) return false;
   if (a === 172 && b >= 16 && b <= 31) return false;
   if (a === 192 && b === 168) return false;
-  if (a === 192 && b === 0 && c === 0) return false;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
   if (a === 198 && (b === 18 || b === 19)) return false;
   if ((a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)) return false;
   return true;
@@ -107,7 +107,7 @@ export async function discoverConfiguredFeeds(env: Env): Promise<OpportunityReco
         discovered.push(saved);
       }
     } catch (error) {
-      console.error(JSON.stringify({ event: "job_feed_failed", url: url.hostname, error: String(error) }));
+      console.error(JSON.stringify({ event: "job_feed_failed", url: url.hostname, error: "feed_fetch_failed" }));
     }
   }
   return discovered;

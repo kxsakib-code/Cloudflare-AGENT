@@ -54,7 +54,7 @@ Follow the stages in order. Do not pass a gate until its check passes on your ow
 
 ```mermaid
 flowchart TD
-    S0["Stage 0 - Prepare<br/>Node.js 22+, npm, Git, project folder"] --> S1["Stage 1 - Install<br/>npm ci; copy .dev.vars.example to .dev.vars"]
+    S0["Stage 0 - Prepare<br/>Node.js 22.19+, npm, Git, project folder"] --> S1["Stage 1 - Install<br/>npm ci; copy .dev.vars.example to .dev.vars"]
     S1 --> S2["Stage 2 - Configure locally<br/>unique ADMIN_TOKEN; keep provider/paid flags false"]
     S2 --> S3["Stage 3 - Verify and run locally<br/>npm run verify twice; npm run dev"]
     S3 --> G1{"Local checks and local<br/>smoke tests pass?"}
@@ -87,7 +87,7 @@ flowchart TD
 Required for the baseline deployment:
 
 - A Cloudflare account you own, with access to Workers, Workers AI, Durable Objects, and R2.
-- Node.js 22 or newer and npm on the machine where you run Wrangler.
+- Node.js 22.19 or newer and npm on the machine where you run Wrangler.
 - A Git checkout or copy of this project, including `wrangler.jsonc`, `package-lock.json`, `src/`, and `tests/`.
 - A password manager for `ADMIN_TOKEN`, backup passphrases, and provider credentials.
 - A browser for the Cloudflare login flow and the deployed dashboard.
@@ -428,7 +428,7 @@ If you connect the repository to Cloudflare Workers Builds:
 
 1. Connect the repository and use the repository root containing `wrangler.jsonc`.
 2. Treat `wrangler.jsonc` as the source of truth for build/deploy configuration.
-3. In Settings > Builds, use your intended production branch (normally `main`), set **Build command** to `npm run verify`, and **Deploy command** to `npm run deploy`. These scripts use the checked-in lockfile/Wrangler config; do not add a production secret to build-time variables. Keep previews disabled initially unless you have designed isolated preview bindings/data.
+3. In Settings > Builds, use your intended production branch (normally `main`), set **Build command** to `npm run ci:check`, and **Deploy command** to `npm run deploy`. These scripts use the checked-in lockfile/Wrangler config; do not add a production secret to build-time variables. Keep previews disabled initially unless you have designed isolated preview bindings/data.
 4. Set Worker **runtime** secret `ADMIN_TOKEN` in Settings > Variables and Secrets (not the Builds secrets panel). Optional runtime secrets are only for the channels/providers you decide to enable. Build-time and runtime secrets are separate.
 5. Confirm the Cloudflare Worker name matches `name` in `wrangler.jsonc` (`sakib-personal-agent`). Ensure the private R2 bucket exists before deployment. Keep `AGENT_ENABLED`, `EMAIL_ENABLED`, and `PAID_FAILOVER_ENABLED` false until the relevant live checks pass.
 6. Push to the configured production branch. Workers Builds runs the build command and then deploy command; a green check means only that the configured commands succeeded. Confirm the actual deployed version, `/health`, dashboard sign-in, R2 upload/download/delete, and provider/channel behavior from the deployed URL.
@@ -700,7 +700,7 @@ flowchart LR
     STATE[("Durable Object state<br/>profile, memory, opportunities,<br/>applications, communications,<br/>services, policy, retention")]
     R2[("Private R2 documents<br/>bytes are separate")]
     STATE --> EXPORT["POST /api/backup/export<br/>passphrase 12-256 chars"]
-    EXPORT --> ENC["AES-256-GCM envelope<br/>PBKDF2-SHA256, 250k iterations<br/>random salt + IV"]
+    EXPORT --> ENC["AES-256-GCM envelope<br/>PBKDF2-SHA256, 100k iterations<br/>random salt + IV"]
     ENC --> STORE["Owner-controlled encrypted storage<br/>passphrase kept separate"]
     STORE --> REHEARSE["Restore rehearsal on synthetic<br/>or disposable state"]
     REHEARSE --> RESTORE["POST /api/backup/restore<br/>decrypt + validate + transaction"]
@@ -735,7 +735,7 @@ curl -sS -X POST "$WORKER_URL/api/maintenance/prune" \
 
 ### 10.3 Export an encrypted state backup
 
-Send a JSON body containing a passphrase of 12 to 256 characters. The response is a download named `personal-agent-encrypted-backup.json` containing an AES-256-GCM envelope. PBKDF2-SHA256 uses 250,000 iterations by default, with random salt and IV.
+Send a JSON body containing a passphrase of 12 to 256 characters. The response is a download named `personal-agent-encrypted-backup.json` containing an AES-256-GCM envelope. PBKDF2-SHA256 uses 100,000 iterations (the Cloudflare Workers Web Crypto maximum), with random salt and IV.
 
 ```bash
 curl -sS -X POST "$WORKER_URL/api/backup/export" \
@@ -887,7 +887,7 @@ Shutting down is deliberate and irreversible. There is no one-click guarantee th
 
 Record the date, operator, and evidence for each item. Do not enable optional automation until all applicable baseline items are checked.
 
-- [ ] Local prerequisites installed: Node.js 22+, npm, Git, project folder.
+- [ ] Local prerequisites installed: Node.js 22.19+, npm, Git, project folder.
 - [ ] `.dev.vars` created locally with unique token; confirmed ignored and not committed.
 - [ ] Owner ran `npm run verify` twice from the final checkout before pushing; local Codex checks do not substitute for checking the exact Git checkout.
 - [ ] Local `npm run dev` smoke tests passed with synthetic data; local AI limitation understood.
@@ -1004,4 +1004,4 @@ Official references (verify current content; values and versions change):
 - WhatsApp Cloud API: https://developers.facebook.com/docs/whatsapp/cloud-api
 - Meta Graph API version schedule: https://developers.facebook.com/docs/graph-api/changelog/versions/
 
-**End of guide.** Keep this document, `USER_MANUAL.md`, and `DEPLOYMENT_GUIDE.pdf` together with the deployment record and signed checklist.
+**End of guide.** Keep this document, `USER_MANUAL.md`, and `Personal-Agent-Deployment-Manual.pdf` together with the deployment record and signed checklist.

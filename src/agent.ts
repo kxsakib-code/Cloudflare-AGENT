@@ -7,17 +7,13 @@ import { selectApprovedMemory } from "./memory";
 import { dueFollowUps } from "./applications";
 
 function eligibleAgentOpportunities(opportunities: OpportunityRecord[], mode: AgentMode): OpportunityRecord[] {
+  if (mode === "portfolio") return [];
   return opportunities
-    .filter((item) => mode !== "portfolio")
     .filter((item) => !["archived", "rejected", "won"].includes(item.status))
     .filter((item) => mode !== "outsourcing" || item.kind !== "employment")
     .filter((item) => mode !== "career" || item.kind === "employment" || item.kind === "contract")
     .sort((left, right) => right.score - left.score)
     .map((item) => ({ ...item, description: item.description?.slice(0, 1500), notes: undefined }));
-}
-
-export function selectAgentOpportunities(opportunities: OpportunityRecord[], mode: AgentMode): OpportunityRecord[] {
-  return eligibleAgentOpportunities(opportunities, mode).slice(0, 15);
 }
 
 export function selectPendingAgentOpportunities(opportunities: OpportunityRecord[], mode: AgentMode): OpportunityRecord[] {

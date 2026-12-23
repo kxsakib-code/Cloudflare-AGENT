@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "manual:pdf": "node scripts/build-deployment-pdf.mjs",
-    "verify": "npm test && npm run typecheck && wrangler deploy --dry-run && npm audit --omit=dev && git diff --check"
+    "verify": "npm test && npm run typecheck && wrangler deploy --dry-run && npm audit --omit=dev && git diff --check",
+    "ci:check": "npm test && npm run typecheck && wrangler deploy --dry-run"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",
@@ -22,5 +23,8 @@
   "dependencies": {
     "fflate": "^0.8.4",
     "unpdf": "^3.1.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
   }
 }

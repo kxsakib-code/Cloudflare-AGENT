@@ -146,7 +146,7 @@ export default {
     }
     if (url.pathname === "/api/data/export" && request.method === "GET") {
       const response = await stateStub(env).fetch("https://state/data/export");
-      return new Response(response.body, { status: response.status, headers: { "Content-Type": "application/json", "Content-Disposition": "attachment; filename=personal-agent-data-export.json", "Cache-Control": "no-store" } });
+      return new Response(response.body, { status: response.status, headers: { "Content-Type": "application/json", "Content-Disposition": "attachment; filename=personal-agent-data-export.json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
     }
     if (url.pathname === "/api/data" && request.method === "DELETE") {
       const documents = await listDocuments(env);

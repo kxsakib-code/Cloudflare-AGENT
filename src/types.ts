@@ -168,11 +168,6 @@ export interface CommunicationRecord {
   error?: string;
 }
 
-export interface OpportunitySource {
-  name: string;
-  discover(): Promise<OpportunityRecord[]>;
-}
-
 export interface AgentRunRequest {
   mode: AgentMode;
   instruction?: string;

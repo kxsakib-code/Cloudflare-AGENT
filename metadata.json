@@ -1,0 +1,6 @@
+{
+  "name": "Personal Agent Release Package",
+  "description": "Download the fixed, restructured Cloudflare Worker archive and deployment manual for sakib-personal-agent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

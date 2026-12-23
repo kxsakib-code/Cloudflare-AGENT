@@ -125,7 +125,7 @@ The code can be pushed and built, but the project is not production-certified. T
 - [x] Add a one-command local release preflight (`npm run verify`) and use it for repeatable verification.
 - [x] Add reproducible 40-page deployment PDF generated from `DEPLOYMENT.md`; PDF text extraction checked for deploy, backup, queue, and troubleshooting instructions.
 
-## Post-review follow-up (recorded 2026-12-23 by opencode, code not yet fixed)
+## Post-review follow-up (recorded 2026-12-23 by opencode, all F1–F6 resolved locally)
 
 These came from a read-only architecture review. They are documented in `ARCHITECTURE.md` section 13 with reasons; do not mark them complete until code + regression tests land and `npm run verify` passes twice.
 

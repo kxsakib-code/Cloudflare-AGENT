@@ -32,7 +32,7 @@ Scheduled automation is disabled by default. It does not scrape or automate port
 
 ## Requirements
 
-- Node.js 22+
+- Node.js 22.19+
 - A Cloudflare account
 - Wrangler CLI
 
@@ -145,7 +145,7 @@ npx wrangler secret put ADMIN_TOKEN
 Deploy:
 
 ```bash
-npm run typecheck
+npm run ci:check
 npm run deploy
 ```
 

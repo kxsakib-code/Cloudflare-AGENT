@@ -18,7 +18,7 @@ export type BackupCategory = typeof BACKUP_CATEGORIES[number];
 const MAX_CIPHERTEXT_BYTES = 12 * 1024 * 1024;
 const MIN_PASSPHRASE_LENGTH = 12;
 const MAX_PASSPHRASE_LENGTH = 256;
-const DEFAULT_ITERATIONS = 250000;
+const DEFAULT_ITERATIONS = 100000;
 const ARRAY_LIMITS: Partial<Record<BackupCategory, number>> = { memory: 500, opportunities: 500, applications: 500, communications: 500, services: 100 };
 
 function base64Encode(bytes: Uint8Array): string {
@@ -56,7 +56,7 @@ async function deriveKey(passphrase: string, salt: Uint8Array, iterations: numbe
 
 export async function encryptBackup(data: unknown, passphrase: unknown, iterations = DEFAULT_ITERATIONS): Promise<EncryptedBackupEnvelope> {
   const secret = validatePassphrase(passphrase);
-  if (!Number.isInteger(iterations) || iterations < 100000 || iterations > 1000000) throw new Error("invalid backup KDF iterations");
+  if (!Number.isInteger(iterations) || iterations !== 100000) throw new Error("invalid backup KDF iterations (Cloudflare Workers supports 100000)");
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(secret, salt, iterations);
@@ -73,7 +73,7 @@ export async function decryptBackup(envelope: unknown, passphrase: unknown): Pro
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) throw new Error("encrypted backup must be an object");
   const item = envelope as Record<string, unknown>;
   if (item.format !== "personal-agent-encrypted-backup" || item.version !== 1 || item.kdf !== "PBKDF2-SHA256") throw new Error("unsupported backup format");
-  if (!Number.isInteger(item.iterations) || (item.iterations as number) < 100000 || (item.iterations as number) > 1000000) throw new Error("invalid backup KDF iterations");
+  if (!Number.isInteger(item.iterations) || (item.iterations as number) !== 100000) throw new Error("invalid backup KDF iterations (Cloudflare Workers supports 100000)");
   if (typeof item.salt !== "string" || typeof item.iv !== "string" || typeof item.ciphertext !== "string") throw new Error("encrypted backup is missing required fields");
   const salt = base64Decode(item.salt);
   const iv = base64Decode(item.iv);
