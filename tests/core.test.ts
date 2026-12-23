@@ -7,7 +7,8 @@ import { createDocx } from "../src/docx-export";
 import { evaluateNegotiationPolicy } from "../src/communications";
 import { nextDocumentVersion } from "../src/documents";
 import { normalizeOpportunityUrl } from "../src/opportunities";
-import type { NegotiationPolicy, OpportunityRecord, PrivateDocument } from "../src/types";
+import { buildMultipartUploadBody, deleteDriveFile, getDriveFile, isGoogleDriveConfigured, isValidDriveFileId, uploadDriveFile } from "../src/google-drive";
+import type { Env, NegotiationPolicy, OpportunityRecord, PrivateDocument } from "../src/types";
 
 describe("encrypted backup (Cloudflare Workers PBKDF2 cap)", () => {
   it("encrypts and decrypts using 100000 iterations by default", async () => {
@@ -140,5 +141,89 @@ describe("domain helpers", () => {
     const c = normalizeOpportunityUrl("https://example.com/jobs?id=102");
     expect(a).toBe(b);
     expect(a).not.toBe(c);
+  });
+});
+
+describe("Google Drive storage adapter", () => {
+  const driveEnv = {
+    GOOGLE_CLIENT_ID: "test-client-id",
+    GOOGLE_CLIENT_SECRET: "test-client-secret",
+    GOOGLE_REFRESH_TOKEN: "test-refresh-token",
+    GOOGLE_DRIVE_FOLDER_ID: "1AbCdEfGhIjKlMnOpQrStUvWxYz"
+  } as Env;
+
+  it("checks Drive configuration and validates file IDs", () => {
+    expect(isGoogleDriveConfigured({} as Env)).toBe(false);
+    expect(isGoogleDriveConfigured({ GOOGLE_CLIENT_ID: "a", GOOGLE_CLIENT_SECRET: "b" } as Env)).toBe(false);
+    expect(isGoogleDriveConfigured(driveEnv)).toBe(true);
+    expect(isValidDriveFileId("1AbCdEfGhIjKlMnOpQrStUvWxYz")).toBe(true);
+    expect(isValidDriveFileId("../etc/passwd")).toBe(false);
+    expect(isValidDriveFileId("short")).toBe(false);
+  });
+
+  it("builds valid multipart/related upload bodies", () => {
+    const body = buildMultipartUploadBody(
+      { name: "cv.pdf", mimeType: "application/pdf", parents: ["1AbCdEfGhIjKlMnOpQrStUvWxYz"] },
+      new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      "application/pdf",
+      "test-boundary"
+    );
+    const decoded = new TextDecoder().decode(body);
+    expect(decoded).toContain("--test-boundary\r\n");
+    expect(decoded).toContain('"name":"cv.pdf"');
+    expect(decoded).toContain('"parents":["1AbCdEfGhIjKlMnOpQrStUvWxYz"]');
+    expect(decoded).toContain("%PDF");
+    expect(decoded.endsWith("--test-boundary--")).toBe(true);
+  });
+
+  it("uploads, downloads, returns null on 404, and deletes via Drive API v3", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url;
+      calls.push(`${init?.method || "GET"} ${target}`);
+      if (target === "https://oauth2.googleapis.com/token") {
+        return Response.json({ access_token: "ya29.mock-token", expires_in: 3600 });
+      }
+      if (target.startsWith("https://www.googleapis.com/upload/drive/v3/files")) {
+        return Response.json({ id: "1DriveFileIdExample12345" });
+      }
+      if (target.includes("1MissingFileIdExample123")) {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (target.includes("1DriveFileIdExample12345") && init?.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      if (target.includes("1DriveFileIdExample12345")) {
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+          status: 200,
+          headers: { "Content-Length": "4" }
+        });
+      }
+      throw new Error(`Unexpected fetch: ${target}`);
+    }) as typeof fetch;
+
+    try {
+      const uploaded = await uploadDriveFile(driveEnv, {
+        name: "resume.pdf",
+        contentType: "application/pdf",
+        bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        category: "resume",
+        appId: "doc-1"
+      });
+      expect(uploaded.fileId).toBe("1DriveFileIdExample12345");
+
+      const file = await getDriveFile(driveEnv, uploaded.fileId);
+      expect(file).not.toBeNull();
+      expect(file?.size).toBe(4);
+      expect(new Uint8Array(await file!.arrayBuffer())).toEqual(new Uint8Array([0x25, 0x50, 0x44, 0x46]));
+
+      expect(await getDriveFile(driveEnv, "1MissingFileIdExample123")).toBeNull();
+      await expect(deleteDriveFile(driveEnv, uploaded.fileId)).resolves.toBeUndefined();
+      // Token should be fetched once and cached for the subsequent Drive calls
+      expect(calls.filter((c) => c.includes("oauth2.googleapis.com/token"))).toHaveLength(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

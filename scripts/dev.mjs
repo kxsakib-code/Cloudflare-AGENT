@@ -39,6 +39,7 @@ function renderPreviewHtml() {
         <li>Safe defaults locked in <code>wrangler.jsonc</code> (<code>REQUIRE_AUTH=true</code>, automation/email/paid flags <code>false</code>)</li>
         <li>PBKDF2 iterations capped at <code>100000</code> for Cloudflare Workers Web Crypto</li>
         <li>Dead code removed, clean layout (<code>src/</code>, <code>scripts/</code>, <code>tests/</code>, <code>.github/workflows/</code>)</li>
+        <li>Private documents stored in Google Drive API v3 (no R2 / credit card required)</li>
         <li><a href="/manual.pdf" target="_blank" rel="noopener">Open 25-page Deployment Manual (PDF)</a> &middot; <a href="/health">Health JSON</a></li>
       </ul>
     </div>
@@ -46,9 +47,12 @@ function renderPreviewHtml() {
       <strong>Local &amp; Cloudflare deploy commands (Node.js 22.19+)</strong>
       <pre>npm ci
 npm run ci:check
-npx wrangler r2 bucket create sakib-personal-agent-assets
 npm run deploy
-npx wrangler secret put ADMIN_TOKEN</pre>
+npx wrangler secret put ADMIN_TOKEN
+# Optional document storage (Google Drive API v3, scope: drive.file)
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put GOOGLE_REFRESH_TOKEN</pre>
     </div>
   </main>
 </body>

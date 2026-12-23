@@ -176,7 +176,6 @@ export interface AgentRunRequest {
 export interface Env {
   AI?: Ai;
   AGENT_STATE: DurableObjectNamespace;
-  PROFILE_ASSETS: R2Bucket;
   AGENT_ENABLED: string;
   PAID_FAILOVER_ENABLED: string;
   FREE_FALLBACK_A_ENABLED: string;
@@ -216,6 +215,10 @@ export interface Env {
   WHATSAPP_PHONE_NUMBER_ID?: string;
   WHATSAPP_GRAPH_API_VERSION?: string;
   WHATSAPP_RECIPIENT_PHONE?: string;
+  GOOGLE_DRIVE_FOLDER_ID?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_REFRESH_TOKEN?: string;
   ADMIN_TOKEN?: string;
 }
 

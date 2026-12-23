@@ -5,9 +5,6 @@
   "compatibility_date": "2026-12-23",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
-  "r2_buckets": [
-    { "binding": "PROFILE_ASSETS", "bucket_name": "sakib-personal-agent-local-assets" }
-  ],
   "durable_objects": {
     "bindings": [
       { "name": "AGENT_STATE", "class_name": "PersonalAgentState" }
@@ -39,6 +36,7 @@
     "EMAIL_ENABLED": "false",
     "EMAIL_FROM": "",
     "REQUIRE_AUTH": "true",
-    "PUBLIC_JOB_FEEDS": ""
+    "PUBLIC_JOB_FEEDS": "",
+    "GOOGLE_DRIVE_FOLDER_ID": ""
   }
 }

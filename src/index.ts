@@ -17,6 +17,7 @@ import { draftPortfolioCaseStudy } from "./portfolio";
 import { handleTelegramWebhook } from "./telegram-webhook";
 import { decryptBackup, encryptBackup, exportBackupPayload, restoreBackupPayload, validateRetentionPolicy } from "./backup";
 import { createJob, listJobs, runJob } from "./jobs";
+import { deleteDriveFile, isGoogleDriveConfigured } from "./google-drive";
 
 export { PersonalAgentState };
 
@@ -66,7 +67,7 @@ export default {
     if (url.pathname === "/health") {
       const stateResponse = await stateStub(env).fetch("https://state/health");
       const ready = stateResponse.ok && Boolean(env.ADMIN_TOKEN);
-      return json({ ok: ready, components: { worker: true, durableState: stateResponse.ok, authenticationConfigured: Boolean(env.ADMIN_TOKEN) } }, ready ? 200 : 503);
+      return json({ ok: ready, components: { worker: true, durableState: stateResponse.ok, authenticationConfigured: Boolean(env.ADMIN_TOKEN), storageBackend: "google-drive", storageConfigured: isGoogleDriveConfigured(env) } }, ready ? 200 : 503);
     }
     if (url.pathname === "/dashboard") return new Response(dashboardHtml(), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
     if (url.pathname === "/api/session" && request.method === "POST") {
@@ -150,9 +151,9 @@ export default {
     }
     if (url.pathname === "/api/data" && request.method === "DELETE") {
       const documents = await listDocuments(env);
-      for (const document of documents) await env.PROFILE_ASSETS.delete(document.key);
+      for (const document of documents) await deleteDriveFile(env, document.key);
       const response = await stateStub(env).fetch("https://state/data/reset", { method: "POST" });
-      if (!response.ok) return json({ error: "R2 files removed, but state reset failed; contact the administrator before retrying." }, 500);
+      if (!response.ok) return json({ error: "Google Drive files removed, but state reset failed; contact the administrator before retrying." }, 500);
       return json({ ok: true, message: "Profile, memories, metadata, pipeline, and private document objects were deleted." });
     }
     if (url.pathname === "/api/documents" && request.method === "GET") return json(await listDocuments(env));

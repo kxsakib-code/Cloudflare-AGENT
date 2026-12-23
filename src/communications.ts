@@ -3,6 +3,7 @@ import { stateStub } from "./state";
 import { sendMessage } from "./notifications";
 import { sendEmail } from "./notifications";
 import { listDocuments } from "./documents";
+import { getDriveFile } from "./google-drive";
 
 export async function listCommunications(env: Env): Promise<CommunicationRecord[]> {
   return await stateStub(env).fetch("https://state/communications").then((response) => response.json<CommunicationRecord[]>());
@@ -55,9 +56,11 @@ export async function approveAndSend(env: Env, id: string): Promise<Communicatio
       for (const id of record.attachmentDocumentIds || []) {
         const document = docs.find((item) => item.id === id);
         if (!document) throw new Error("Email attachment not found");
-        const object = await env.PROFILE_ASSETS.get(document.key);
-        if (!object || object.size > 5 * 1024 * 1024) throw new Error("Email attachment unavailable or too large");
-        attachments.push({ name: document.name, contentType: document.contentType, bytes: new Uint8Array(await object.arrayBuffer()) });
+        const object = await getDriveFile(env, document.key);
+        if (!object || (object.size !== null && object.size > 5 * 1024 * 1024)) throw new Error("Email attachment unavailable or too large");
+        const bytes = new Uint8Array(await object.arrayBuffer());
+        if (bytes.byteLength > 5 * 1024 * 1024) throw new Error("Email attachment unavailable or too large");
+        attachments.push({ name: document.name, contentType: document.contentType, bytes });
       }
       await sendEmail(env, record.recipient, record.subject || "", record.body, attachments, record.id);
     } else await sendMessage(env, record.channel, record.recipient, record.body);

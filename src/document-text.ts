@@ -2,6 +2,7 @@ import { unzipSync } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
 import type { Env } from "./types";
 import { listDocuments } from "./documents";
+import { getDriveFile } from "./google-drive";
 
 const MAX_EXTRACTED_CHARS = 30000;
 const MAX_PDF_PAGES = 60;
@@ -33,7 +34,7 @@ export function extractDocxText(data: Uint8Array): { text: string; truncated: bo
 export async function extractDocumentText(env: Env, id: string): Promise<{ id: string; name: string; text: string; truncated: boolean; pages?: number }> {
   const document = (await listDocuments(env)).find((item) => item.id === id);
   if (!document) throw new Error("document not found");
-  const object = await env.PROFILE_ASSETS.get(document.key);
+  const object = await getDriveFile(env, document.key);
   if (!object) throw new Error("document object is missing");
   const bytes = new Uint8Array(await object.arrayBuffer());
 
