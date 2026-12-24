@@ -87,7 +87,7 @@ export default {
       return new Response(null, { status: 204, headers: { "Set-Cookie": "agent_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0", "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/telegram/webhook" && request.method === "POST") return await handleTelegramWebhook(request, env);
-    if (env.REQUIRE_AUTH.toLowerCase() === "true" && !(await validSession(request, env))) return json({ error: "Unauthorized" }, 401);
+    if ((env.REQUIRE_AUTH ?? "true").toLowerCase() === "true" && !(await validSession(request, env))) return json({ error: "Unauthorized" }, 401);
     if (request.method !== "GET" && request.method !== "HEAD" && !isSameOrigin(request)) return json({ error: "Cross-origin request rejected" }, 403);
     if (url.pathname.startsWith("/api/") && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
       const expensive = ["/api/agent/run", "/api/profile/analyze", "/api/applications/draft", "/api/proposals/draft", "/api/portfolio/draft", "/api/backup/export", "/api/backup/restore"].includes(url.pathname) || (url.pathname.startsWith("/api/jobs/") && url.pathname.endsWith("/run")) || url.pathname.endsWith("/extract") || url.pathname.endsWith("/send");
@@ -143,7 +143,7 @@ export default {
         stateStub(env).fetch("https://state/runs")
       ]);
       const runs = await runsResponse.json<import("./types").AgentRunRecord[]>();
-      return json({ usageToday: await usageResponse.json(), providerHealth: await providersResponse.json(), recentRunSummary: summarizeAgentRuns(runs), paidFailoverEnabled: env.PAID_FAILOVER_ENABLED.toLowerCase() === "true", checkedAt: new Date().toISOString() });
+      return json({ usageToday: await usageResponse.json(), providerHealth: await providersResponse.json(), recentRunSummary: summarizeAgentRuns(runs), paidFailoverEnabled: (env.PAID_FAILOVER_ENABLED || "").toLowerCase() === "true", checkedAt: new Date().toISOString() });
     }
     if (url.pathname === "/api/data/export" && request.method === "GET") {
       const response = await stateStub(env).fetch("https://state/data/export");

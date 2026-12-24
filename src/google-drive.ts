@@ -56,6 +56,17 @@ async function fetchWithTimeout(input: string, init: RequestInit): Promise<Respo
   }
 }
 
+async function readSafeGoogleError(response: Response): Promise<string> {
+  try {
+    const data = await response.json() as { error?: string | { status?: string; errors?: Array<{ reason?: string }> }; error_description?: string };
+    if (typeof data.error === "string") return data.error.slice(0, 60);
+    const reason = data.error?.errors?.[0]?.reason || data.error?.status;
+    return typeof reason === "string" ? reason.slice(0, 60) : "";
+  } catch {
+    return "";
+  }
+}
+
 async function getAccessToken(env: Env): Promise<string> {
   const config = requireDriveConfig(env);
   const credentialKey = await credentialFingerprint(env);
@@ -78,7 +89,8 @@ async function getAccessToken(env: Env): Promise<string> {
   });
   if (!response.ok) {
     cachedToken = null;
-    throw new Error("Google Drive authorization failed. Verify GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REFRESH_TOKEN.");
+    const detail = await readSafeGoogleError(response);
+    throw new Error(`Google Drive authorization failed (HTTP ${response.status}${detail ? `: ${detail}` : ""}). Verify GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REFRESH_TOKEN.`);
   }
   const payload = await response.json() as { access_token?: string; expires_in?: number };
   if (!payload.access_token || typeof payload.access_token !== "string") {
@@ -143,7 +155,11 @@ export async function uploadDriveFile(
     body
   });
   if (!response.ok) {
-    throw new Error("Google Drive file upload failed.");
+    const detail = await readSafeGoogleError(response);
+    const folderHint = config.folderId && (response.status === 404 || response.status === 403)
+      ? " With drive.file scope, clear GOOGLE_DRIVE_FOLDER_ID if you created the folder manually."
+      : "";
+    throw new Error(`Google Drive file upload failed (HTTP ${response.status}${detail ? `: ${detail}` : ""}).${folderHint}`);
   }
   const result = await response.json() as { id?: string };
   if (!result.id || !isValidDriveFileId(result.id)) {
@@ -166,7 +182,10 @@ export async function getDriveFile(env: Env, fileId: string): Promise<DriveFileO
     headers: { Authorization: `Bearer ${token}` }
   });
   if (response.status === 404) return null;
-  if (!response.ok) throw new Error("Google Drive file download failed.");
+  if (!response.ok) {
+    const detail = await readSafeGoogleError(response);
+    throw new Error(`Google Drive file download failed (HTTP ${response.status}${detail ? `: ${detail}` : ""}).`);
+  }
   const rawLength = response.headers.get("Content-Length");
   const parsedLength = rawLength && /^\d+$/.test(rawLength) ? Number(rawLength) : null;
   return {
@@ -184,5 +203,8 @@ export async function deleteDriveFile(env: Env, fileId: string): Promise<void> {
     headers: { Authorization: `Bearer ${token}` }
   });
   if (response.status === 404) return;
-  if (!response.ok) throw new Error("Google Drive file deletion failed.");
+  if (!response.ok) {
+    const detail = await readSafeGoogleError(response);
+    throw new Error(`Google Drive file deletion failed (HTTP ${response.status}${detail ? `: ${detail}` : ""}).`);
+  }
 }

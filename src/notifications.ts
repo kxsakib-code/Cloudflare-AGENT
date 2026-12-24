@@ -45,7 +45,7 @@ function base64(bytes: Uint8Array): string {
 }
 
 export async function sendEmail(env: Env, recipient: string, subject: string, body: string, attachments: Array<{ name: string; contentType: string; bytes: Uint8Array }>, idempotencyKey: string): Promise<void> {
-  if (env.EMAIL_ENABLED.toLowerCase() !== "true") throw new Error("Email sending is disabled");
+  if ((env.EMAIL_ENABLED || "").toLowerCase() !== "true") throw new Error("Email sending is disabled");
   if (!env.RESEND_API_KEY || !env.EMAIL_FROM) throw new Error("Email provider configuration is incomplete");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.EMAIL_FROM) || !subject.trim() || subject.length > 250 || !body.trim() || body.length > 4000) throw new Error("Invalid email fields");
   const response = await fetch("https://api.resend.com/emails", {

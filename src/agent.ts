@@ -76,7 +76,7 @@ export async function runAgent(env: Env, mode: AgentMode, instruction: string, o
 }
 
 export async function scheduledRun(env: Env, mode: AgentMode = "career"): Promise<void> {
-  if (env.AGENT_ENABLED.toLowerCase() !== "true") return;
+  if ((env.AGENT_ENABLED || "").toLowerCase() !== "true") return;
   const dateParts = new Intl.DateTimeFormat("en", { timeZone: env.DEFAULT_TIMEZONE || "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
   const localDate = `${dateParts.find((part) => part.type === "year")?.value}-${dateParts.find((part) => part.type === "month")?.value}-${dateParts.find((part) => part.type === "day")?.value}`;
   const applications = await stateStub(env).fetch("https://state/applications").then((response) => response.json<ApplicationRecord[]>());
