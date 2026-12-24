@@ -8,6 +8,7 @@ import { evaluateNegotiationPolicy } from "../src/communications";
 import { nextDocumentVersion } from "../src/documents";
 import { normalizeOpportunityUrl } from "../src/opportunities";
 import { buildMultipartUploadBody, deleteDriveFile, getDriveFile, isGoogleDriveConfigured, isValidDriveFileId, uploadDriveFile } from "../src/google-drive";
+import { dashboardHtml } from "../src/dashboard";
 import type { Env, NegotiationPolicy, OpportunityRecord, PrivateDocument } from "../src/types";
 
 describe("encrypted backup (Cloudflare Workers PBKDF2 cap)", () => {
@@ -225,5 +226,14 @@ describe("Google Drive storage adapter", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe("dashboard HTML script integrity", () => {
+  it("renders valid browser JavaScript without template-literal syntax errors", () => {
+    const html = dashboardHtml();
+    const match = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(match).not.toBeNull();
+    expect(() => new Function(match![1])).not.toThrow();
   });
 });
