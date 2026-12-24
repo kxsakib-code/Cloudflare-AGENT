@@ -69,7 +69,10 @@ export default {
       const ready = stateResponse.ok && Boolean(env.ADMIN_TOKEN);
       return json({ ok: ready, components: { worker: true, durableState: stateResponse.ok, authenticationConfigured: Boolean(env.ADMIN_TOKEN), storageBackend: "google-drive", storageConfigured: isGoogleDriveConfigured(env) } }, ready ? 200 : 503);
     }
-    if (url.pathname === "/dashboard") return new Response(dashboardHtml(), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
+    if (url.pathname === "/dashboard") {
+      const authenticated = (env.REQUIRE_AUTH ?? "true").toLowerCase() !== "true" || await validSession(request, env);
+      return new Response(dashboardHtml(authenticated), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
+    }
     if (url.pathname === "/api/session" && request.method === "POST") {
       if (!isSameOrigin(request)) return json({ error: "Cross-origin request rejected" }, 403);
       if (!env.ADMIN_TOKEN) return json({ error: "ADMIN_TOKEN is not configured" }, 503);

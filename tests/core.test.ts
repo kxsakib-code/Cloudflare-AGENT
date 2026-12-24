@@ -229,11 +229,27 @@ describe("Google Drive storage adapter", () => {
   });
 });
 
-describe("dashboard HTML script integrity", () => {
-  it("renders valid browser JavaScript without template-literal syntax errors", () => {
-    const html = dashboardHtml();
+describe("dashboard HTML auth gate and script integrity", () => {
+  it("renders only the login gate when unauthenticated with valid browser JS", () => {
+    const html = dashboardHtml(false);
     const match = html.match(/<script>([\s\S]*?)<\/script>/);
     expect(match).not.toBeNull();
     expect(() => new Function(match![1])).not.toThrow();
+    expect(html).toContain('id="loginForm"');
+    expect(html).not.toContain('id="profileJson"');
+    expect(html).not.toContain('id="uploadBtn"');
+    expect(html).not.toContain("/api/documents");
+    expect(html).not.toContain("/api/data");
+  });
+
+  it("renders the full workspace when authenticated with valid browser JS", () => {
+    const html = dashboardHtml(true);
+    const match = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(match).not.toBeNull();
+    expect(() => new Function(match![1])).not.toThrow();
+    expect(html).toContain('id="logoutBtn"');
+    expect(html).toContain('id="profileJson"');
+    expect(html).toContain('id="uploadBtn"');
+    expect(html).toContain('id="tab-documents"');
   });
 });
