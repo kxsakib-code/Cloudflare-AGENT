@@ -12,7 +12,7 @@ export interface EncryptedBackupEnvelope {
   ciphertext: string;
 }
 
-export const BACKUP_CATEGORIES = ["profile", "memory", "opportunities", "applications", "communications", "services", "policy", "retentionPolicy"] as const;
+export const BACKUP_CATEGORIES = ["profile", "memory", "personaSummary", "opportunities", "applications", "communications", "services", "policy", "retentionPolicy"] as const;
 export type BackupCategory = typeof BACKUP_CATEGORIES[number];
 
 const MAX_CIPHERTEXT_BYTES = 12 * 1024 * 1024;
@@ -109,6 +109,18 @@ function validatePolicyShape(value: unknown): void {
   }
 }
 
+function validatePersonaSummaryShape(value: unknown): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("personaSummary in backup must be an object");
+  const item = value as Record<string, unknown>;
+  if (typeof item.summary !== "string" || item.summary.length > 3000) throw new Error("backup personaSummary summary is invalid");
+  if (item.communicationStyle !== undefined && (typeof item.communicationStyle !== "string" || item.communicationStyle.length > 500)) throw new Error("backup personaSummary communicationStyle is invalid");
+  for (const field of ["strengthsAndTraits", "prioritiesAndBoundaries"] as const) {
+    if (item[field] !== undefined && (!Array.isArray(item[field]) || (item[field] as unknown[]).length > 12 || (item[field] as unknown[]).some((entry) => typeof entry !== "string" || entry.length > 200))) {
+      throw new Error(`backup personaSummary ${field} is invalid`);
+    }
+  }
+}
+
 export interface BackupPayload {
   format: "personal-agent-backup-payload";
   version: 1;
@@ -130,6 +142,7 @@ export function validateBackupPayload(input: unknown): { data: Partial<Record<Ba
     if (!(category in source) || source[category] === undefined) continue;
     const value = source[category];
     if (category === "profile") validateProfile(value);
+    else if (category === "personaSummary") validatePersonaSummaryShape(value);
     else if (category === "policy") validatePolicyShape(value);
     else if (category === "retentionPolicy") validateRetentionPolicy(value);
     else {

@@ -1,5 +1,15 @@
-import type { Env, OpportunityRecord, PersonalProfile } from "./types";
+import type { Env, OpportunityFilterDecision, OpportunityRecord, PersonalProfile } from "./types";
 import { stateStub } from "./state";
+
+export class PreFilterRejectedError extends Error {
+  readonly reason: OpportunityFilterDecision["reason"];
+
+  constructor(decision: OpportunityFilterDecision) {
+    super(decision.detail || "Opportunity discarded by pre-filter");
+    this.name = "PreFilterRejectedError";
+    this.reason = decision.reason;
+  }
+}
 
 export function normalizeOpportunityUrl(url?: string): string | undefined {
   if (!url) return undefined;
@@ -14,6 +24,81 @@ export function normalizeOpportunityUrl(url?: string): string | undefined {
   } catch { return url.trim().toLowerCase(); }
 }
 
+function parseScaledAmount(raw: string, hasK: boolean): number | undefined {
+  const num = Number(raw.replace(/,/g, ""));
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  return hasK ? Math.round(num * 1000) : Math.round(num);
+}
+
+export function extractExplicitMonthlyBDT(salaryText?: string, description?: string): number | undefined {
+  const candidates = [salaryText, description].filter((part): part is string => typeof part === "string" && Boolean(part.trim()));
+  for (const part of candidates) {
+    const isHourlyOrDaily = /\/\s*(hr|hour|day|wk|week)\b|\bper\s+(hour|day|week)\b/i.test(part);
+    if (isHourlyOrDaily) continue;
+    const prefixMatch = part.match(/\b(?:bdt|tk|taka)\s*([\d,]+(?:\.\d+)?)\s*(k)?(?:\s*(?:\/|-|per)?\s*(?:mo|month|pm))?\b/i)
+      || part.match(/৳\s*([\d,]+(?:\.\d+)?)\s*(k)?/i);
+    if (prefixMatch) {
+      const parsed = parseScaledAmount(prefixMatch[1], Boolean(prefixMatch[2]));
+      if (parsed && parsed >= 1000) return parsed;
+    }
+    const suffixMatch = part.match(/\b([\d,]+(?:\.\d+)?)\s*(k)?\s*(?:bdt|tk|taka)\b/i);
+    if (suffixMatch) {
+      const parsed = parseScaledAmount(suffixMatch[1], Boolean(suffixMatch[2]));
+      if (parsed && parsed >= 1000) return parsed;
+    }
+  }
+  return undefined;
+}
+
+export function screenOpportunityCandidate(
+  input: Pick<OpportunityRecord, "title" | "description" | "salaryText" | "kind" | "projectValueBDT">,
+  profile: Pick<PersonalProfile, "minimumMonthlySalaryBDT" | "minimumProjectValueBDT">
+): OpportunityFilterDecision {
+  const text = `${input.title || ""} ${input.description || ""} ${input.salaryText || ""}`.toLowerCase();
+  if (/upfront (fee|payment)|registration fee|pay to apply|purchase.*training|telegram signal group|crypto only|guaranteed income/i.test(text)) {
+    return { accept: false, reason: "scam_spam", detail: "Discarded suspicious or scam-flagged listing before storage." };
+  }
+  if (/\b(unpaid|volunteer only|no compensation|equity only)\b/i.test(text) && (profile.minimumMonthlySalaryBDT > 0 || profile.minimumProjectValueBDT > 0)) {
+    return { accept: false, reason: "unpaid", detail: "Discarded unpaid or non-cash listing." };
+  }
+  if (/\b(position filled|applications? closed|no longer accepting applications|listing expired)\b/i.test(text)) {
+    return { accept: false, reason: "expired", detail: "Discarded expired or closed listing." };
+  }
+
+  let withinToleranceZone = false;
+  if (["contract", "client", "outsourcing"].includes(input.kind) && typeof input.projectValueBDT === "number" && profile.minimumProjectValueBDT > 0) {
+    const hardMinimum = Math.floor(profile.minimumProjectValueBDT * 0.85);
+    if (input.projectValueBDT < hardMinimum) {
+      return {
+        accept: false,
+        reason: "below_15_percent_floor",
+        detail: `Discarded project value (${input.projectValueBDT} BDT) more than 15% below minimum (${profile.minimumProjectValueBDT} BDT).`
+      };
+    }
+    if (input.projectValueBDT < profile.minimumProjectValueBDT) {
+      withinToleranceZone = true;
+    }
+  }
+
+  const extractedMonthlyBDT = extractExplicitMonthlyBDT(input.salaryText, input.description);
+  if (extractedMonthlyBDT !== undefined && profile.minimumMonthlySalaryBDT > 0) {
+    const hardMinimum = Math.floor(profile.minimumMonthlySalaryBDT * 0.85);
+    if (extractedMonthlyBDT < hardMinimum) {
+      return {
+        accept: false,
+        reason: "below_15_percent_floor",
+        extractedMonthlyBDT,
+        detail: `Discarded monthly compensation (${extractedMonthlyBDT} BDT) more than 15% below minimum (${profile.minimumMonthlySalaryBDT} BDT).`
+      };
+    }
+    if (extractedMonthlyBDT < profile.minimumMonthlySalaryBDT) {
+      withinToleranceZone = true;
+    }
+  }
+
+  return { accept: true, extractedMonthlyBDT, withinToleranceZone };
+}
+
 export function scoreOpportunity(opportunity: OpportunityRecord, profile: PersonalProfile): number {
   const text = `${opportunity.title} ${opportunity.description || ""}`.toLowerCase();
   const skillMatches = profile.skills.filter((skill) => text.includes(skill.toLowerCase())).length;
@@ -21,17 +106,27 @@ export function scoreOpportunity(opportunity: OpportunityRecord, profile: Person
   const locationMatch = !opportunity.location || text.includes("remote") || text.includes("dhaka") || text.includes("bangladesh");
   const remoteBonus = opportunity.remote ? 10 : 0;
   let score = 25 + skillMatches * 8 + trackMatches * 10 + (locationMatch ? 15 : 0) + remoteBonus;
-  if (["contract", "client", "outsourcing"].includes(opportunity.kind) && opportunity.durationDays !== undefined && opportunity.durationDays <= 14 && opportunity.projectValueBDT !== undefined && opportunity.projectValueBDT < profile.minimumProjectValueBDT) score -= 35;
+  if (["contract", "client", "outsourcing"].includes(opportunity.kind) && opportunity.durationDays !== undefined && opportunity.durationDays <= 14 && opportunity.projectValueBDT !== undefined && opportunity.projectValueBDT < profile.minimumProjectValueBDT) score -= 25;
   return Math.max(0, Math.min(100, score));
 }
 
-export function assessOpportunityQuality(input: OpportunityRecord, minimumProjectValueBDT: number): string[] {
+export function assessOpportunityQuality(
+  input: OpportunityRecord,
+  minimumProjectValueBDT: number,
+  minimumMonthlySalaryBDT = minimumProjectValueBDT
+): string[] {
   const text = `${input.title} ${input.description || ""} ${input.salaryText || ""}`.toLowerCase();
   const flags: string[] = [];
   if (/upfront (fee|payment)|registration fee|pay to apply|purchase.*training|crypto only|guaranteed income/i.test(text)) flags.push("Potential scam/payment request language; manually verify employer/client.");
   if (/["']?unpaid|volunteer only|no compensation|equity only/i.test(text)) flags.push("Unpaid or non-cash compensation may not meet your minimum.");
+  const screening = screenOpportunityCandidate(input, { minimumMonthlySalaryBDT, minimumProjectValueBDT });
+  if (screening.withinToleranceZone) {
+    flags.push("Compensation is within 15% negotiation tolerance below your floor; counter-offer above minimum recommended.");
+  }
   if (["contract", "client", "outsourcing"].includes(input.kind)) {
-    if (input.durationDays !== undefined && input.durationDays <= 14 && input.projectValueBDT !== undefined && input.projectValueBDT < minimumProjectValueBDT) flags.push(`Project estimate is below the ${minimumProjectValueBDT} BDT two-week minimum.`);
+    if (input.durationDays !== undefined && input.durationDays <= 14 && input.projectValueBDT !== undefined && input.projectValueBDT < minimumProjectValueBDT && !screening.withinToleranceZone) {
+      flags.push(`Project estimate is below the ${minimumProjectValueBDT} BDT two-week minimum.`);
+    }
     if (input.projectValueBDT === undefined) flags.push("Project value is not verified in BDT; compare the full project value against your minimum before agreeing.");
   }
   return flags;
@@ -62,7 +157,14 @@ export async function saveOpportunity(env: Env, input: OpportunityRecord): Promi
     kind: input.kind, status: input.status, notes: input.notes?.trim(), projectValueBDT: input.projectValueBDT, durationDays: input.durationDays,
     discoveredAt: new Date(input.discoveredAt).toISOString(), score: 0
   };
-  const opportunity = { ...clean, normalizedUrl: normalizeOpportunityUrl(clean.url), score: scoreOpportunity(clean, profile), qualityFlags: assessOpportunityQuality(clean, profile.minimumProjectValueBDT) };
+  const screening = screenOpportunityCandidate(clean, profile);
+  if (!screening.accept) throw new PreFilterRejectedError(screening);
+  const opportunity = {
+    ...clean,
+    normalizedUrl: normalizeOpportunityUrl(clean.url),
+    score: scoreOpportunity(clean, profile),
+    qualityFlags: assessOpportunityQuality(clean, profile.minimumProjectValueBDT, profile.minimumMonthlySalaryBDT)
+  };
   const response = await stateStub(env).fetch("https://state/opportunities", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opportunity)
   });

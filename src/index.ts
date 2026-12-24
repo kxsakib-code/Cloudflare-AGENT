@@ -1,8 +1,8 @@
-import { runAgent, scheduledRun, summarizeAgentRuns } from "./agent";
+import { processGmailInboxWatch, runAgent, scheduledRun, summarizeAgentRuns } from "./agent";
 import { stateStub, PersonalAgentState } from "./state";
 import type { AgentRunRequest, Env, AgentMode, NegotiationPolicy, ServicePackage } from "./types";
-import { deleteDocument, downloadDocument, listDocuments, uploadDocument } from "./documents";
-import { listOpportunities, saveOpportunity, updateOpportunity } from "./opportunities";
+import { deleteDocument, downloadDocument, listDocuments, organizeDocumentsInDrive, uploadDocument } from "./documents";
+import { listOpportunities, normalizeOpportunityUrl, PreFilterRejectedError, saveOpportunity, updateOpportunity } from "./opportunities";
 import { dashboardHtml } from "./dashboard";
 import { analyzeProfileText } from "./profile-analysis";
 import { createApplication, listApplications, updateApplication } from "./applications";
@@ -13,11 +13,16 @@ import { extractDocumentText } from "./document-text";
 import { validateProfile } from "./profile";
 import { draftProposal } from "./proposals";
 import { createDocx } from "./docx-export";
+import { createPdf } from "./pdf-export";
 import { draftPortfolioCaseStudy } from "./portfolio";
 import { handleTelegramWebhook } from "./telegram-webhook";
 import { decryptBackup, encryptBackup, exportBackupPayload, restoreBackupPayload, validateRetentionPolicy } from "./backup";
 import { createJob, listJobs, runJob } from "./jobs";
 import { deleteDriveFile, isGoogleDriveConfigured } from "./google-drive";
+import { isGmailConfigured, listRecentGmailMessages } from "./gmail";
+import { consolidatePersona } from "./persona";
+import { analyzeImage } from "./vision";
+import { notifyTelegramBrief } from "./notifications";
 
 export { PersonalAgentState };
 
@@ -59,7 +64,15 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
     const incomingUrl = new URL(request.url);
-    const requestLimit = incomingUrl.pathname === "/api/documents" ? 10 * 1024 * 1024 + 64 * 1024 : incomingUrl.pathname === "/api/backup/restore" ? 20 * 1024 * 1024 + 64 * 1024 : 64 * 1024;
+    const requestLimit = incomingUrl.pathname === "/api/documents"
+      ? 10 * 1024 * 1024 + 64 * 1024
+      : incomingUrl.pathname === "/api/vision/analyze"
+        ? 4 * 1024 * 1024 + 64 * 1024
+        : incomingUrl.pathname === "/api/backup/restore"
+          ? 20 * 1024 * 1024 + 64 * 1024
+          : incomingUrl.pathname === "/api/opportunities/batch"
+            ? 256 * 1024
+            : 64 * 1024;
     const bounded = await boundRequestBody(request, requestLimit);
     if (!bounded) return json({ error: "Request body exceeds the endpoint size limit" }, 413);
     request = bounded;
@@ -67,7 +80,19 @@ export default {
     if (url.pathname === "/health") {
       const stateResponse = await stateStub(env).fetch("https://state/health");
       const ready = stateResponse.ok && Boolean(env.ADMIN_TOKEN);
-      return json({ ok: ready, components: { worker: true, durableState: stateResponse.ok, authenticationConfigured: Boolean(env.ADMIN_TOKEN), storageBackend: "google-drive", storageConfigured: isGoogleDriveConfigured(env) } }, ready ? 200 : 503);
+      return json({
+        ok: ready,
+        components: {
+          worker: true,
+          durableState: stateResponse.ok,
+          authenticationConfigured: Boolean(env.ADMIN_TOKEN),
+          storageBackend: "google-drive",
+          storageConfigured: isGoogleDriveConfigured(env),
+          gmailConfigured: isGmailConfigured(env),
+          openJobApisEnabled: (env.OPEN_JOB_APIS_ENABLED || "").toLowerCase() === "true",
+          visionConfigured: Boolean(env.AI || ((env.VISION_PROVIDER_ENABLED || "").toLowerCase() === "true" && env.VISION_PROVIDER_API_KEY && env.VISION_PROVIDER_BASE_URL && env.VISION_PROVIDER_MODEL))
+        }
+      }, ready ? 200 : 503);
     }
     if (url.pathname === "/dashboard") {
       const authenticated = (env.REQUIRE_AUTH ?? "true").toLowerCase() !== "true" || await validSession(request, env);
@@ -93,7 +118,7 @@ export default {
     if ((env.REQUIRE_AUTH ?? "true").toLowerCase() === "true" && !(await validSession(request, env))) return json({ error: "Unauthorized" }, 401);
     if (request.method !== "GET" && request.method !== "HEAD" && !isSameOrigin(request)) return json({ error: "Cross-origin request rejected" }, 403);
     if (url.pathname.startsWith("/api/") && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
-      const expensive = ["/api/agent/run", "/api/profile/analyze", "/api/applications/draft", "/api/proposals/draft", "/api/portfolio/draft", "/api/backup/export", "/api/backup/restore"].includes(url.pathname) || (url.pathname.startsWith("/api/jobs/") && url.pathname.endsWith("/run")) || url.pathname.endsWith("/extract") || url.pathname.endsWith("/send");
+      const expensive = ["/api/agent/run", "/api/profile/analyze", "/api/applications/draft", "/api/proposals/draft", "/api/portfolio/draft", "/api/backup/export", "/api/backup/restore", "/api/persona/consolidate", "/api/vision/analyze"].includes(url.pathname) || (url.pathname.startsWith("/api/jobs/") && url.pathname.endsWith("/run")) || url.pathname.endsWith("/extract") || url.pathname.endsWith("/send");
       const rate = await stateStub(env).fetch("https://state/rate-limit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: expensive ? "owner-expensive" : "owner-mutating", limit: expensive ? 10 : 120, windowMs: expensive ? 15 * 60 * 1000 : 60 * 1000 }) });
       if (!rate.ok) {
         const result = await rate.json() as { retryAfterSeconds?: number };
@@ -119,13 +144,30 @@ export default {
           const scopes = ["career", "clients", "services", "applications", "projects", "profile"];
           if (request.method === "POST" && (typeof body.content !== "string" || !body.content.trim() || body.content.length > 5000 || typeof body.category !== "string" || !categories.includes(body.category) || (body.scope !== undefined && !scopes.includes(String(body.scope))))) return json({ error: "Invalid or oversized memory entry" }, 400);
           if (request.method === "PATCH" && (typeof body.id !== "string" || body.id.length > 100 || (body.content !== undefined && (typeof body.content !== "string" || !body.content.trim() || body.content.length > 5000)) || (body.category !== undefined && (typeof body.category !== "string" || !categories.includes(body.category))))) return json({ error: "Invalid memory update" }, 400);
-          const forwarded = new Request("https://state/memory", { method: request.method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const payload = request.method === "POST" ? { ...body, approved: false } : body;
+          const forwarded = new Request("https://state/memory", { method: request.method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
           const response = await stateStub(env).fetch(forwarded);
           return stateJson(response);
         } catch (error) { return json({ error: error instanceof Error ? error.message : "Invalid memory request" }, 400); }
       }
       const response = await stateStub(env).fetch("https://state/memory");
       return stateJson(response);
+    }
+    if (url.pathname === "/api/memory/short-term" && (request.method === "GET" || request.method === "DELETE")) {
+      const response = await stateStub(env).fetch("https://state/memory/short-term", { method: request.method });
+      return stateJson(response);
+    }
+    if (url.pathname === "/api/persona" && (request.method === "GET" || request.method === "PUT")) {
+      const response = await stateStub(env).fetch("https://state/persona", {
+        method: request.method,
+        headers: request.method === "PUT" ? { "Content-Type": "application/json" } : undefined,
+        body: request.method === "PUT" ? await request.text() : undefined
+      });
+      return stateJson(response);
+    }
+    if (url.pathname === "/api/persona/consolidate" && request.method === "POST") {
+      try { return json(await consolidatePersona(env)); }
+      catch (error) { return json({ error: error instanceof Error ? error.message : "Persona synthesis failed" }, 400); }
     }
     if (url.pathname === "/api/usage" && request.method === "GET") {
       const response = await stateStub(env).fetch("https://state/usage");
@@ -140,13 +182,22 @@ export default {
       return stateJson(response);
     }
     if (url.pathname === "/api/diagnostics" && request.method === "GET") {
-      const [usageResponse, providersResponse, runsResponse] = await Promise.all([
+      const [usageResponse, providersResponse, runsResponse, companionResponse] = await Promise.all([
         stateStub(env).fetch("https://state/usage"),
         stateStub(env).fetch("https://state/provider-health"),
-        stateStub(env).fetch("https://state/runs")
+        stateStub(env).fetch("https://state/runs"),
+        stateStub(env).fetch("https://state/companion/heartbeat")
       ]);
       const runs = await runsResponse.json<import("./types").AgentRunRecord[]>();
-      return json({ usageToday: await usageResponse.json(), providerHealth: await providersResponse.json(), recentRunSummary: summarizeAgentRuns(runs), paidFailoverEnabled: (env.PAID_FAILOVER_ENABLED || "").toLowerCase() === "true", checkedAt: new Date().toISOString() });
+      const companion = await companionResponse.json<{ runners?: import("./types").CompanionHeartbeat[] }>();
+      return json({
+        usageToday: await usageResponse.json(),
+        providerHealth: await providersResponse.json(),
+        recentRunSummary: summarizeAgentRuns(runs),
+        companionRunners: companion.runners || [],
+        paidFailoverEnabled: (env.PAID_FAILOVER_ENABLED || "").toLowerCase() === "true",
+        checkedAt: new Date().toISOString()
+      });
     }
     if (url.pathname === "/api/data/export" && request.method === "GET") {
       const response = await stateStub(env).fetch("https://state/data/export");
@@ -163,6 +214,10 @@ export default {
     if (url.pathname === "/api/documents" && request.method === "POST") {
       try { return json(await uploadDocument(request, env), 201); }
       catch (error) { return json({ error: String(error instanceof Error ? error.message : error) }, 400); }
+    }
+    if (url.pathname === "/api/documents/organize" && request.method === "POST") {
+      try { return json(await organizeDocumentsInDrive(env)); }
+      catch (error) { return json({ error: error instanceof Error ? error.message : "Drive organization failed" }, 400); }
     }
     if (url.pathname.startsWith("/api/documents/") && url.pathname.endsWith("/download") && request.method === "GET") {
       return await downloadDocument(decodeURIComponent(url.pathname.split("/")[3]), env);
@@ -184,6 +239,18 @@ export default {
       await deleteDocument(decodeURIComponent(url.pathname.split("/").pop() || ""), env);
       return json({ ok: true });
     }
+    if (url.pathname === "/api/vision/analyze" && request.method === "POST") {
+      try {
+        const form = await request.formData();
+        const file = form.get("file");
+        if (!(file instanceof File)) return json({ error: "image file is required" }, 400);
+        const prompt = typeof form.get("prompt") === "string" ? String(form.get("prompt")) : undefined;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        return json(await analyzeImage(env, { bytes, mimeType: file.type || undefined, prompt }));
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "Image analysis failed" }, 400);
+      }
+    }
     if (url.pathname === "/api/opportunities" && request.method === "GET") return json(await listOpportunities(env));
     if (url.pathname === "/api/opportunities" && request.method === "PATCH") {
       try { return json(await updateOpportunity(env, await request.json())); }
@@ -191,7 +258,117 @@ export default {
     }
     if (url.pathname === "/api/opportunities" && request.method === "POST") {
       try { return json(await saveOpportunity(env, await request.json()), 201); }
-      catch (error) { return json({ error: String(error instanceof Error ? error.message : error) }, 400); }
+      catch (error) {
+        if (error instanceof PreFilterRejectedError) {
+          return json({ discarded: true, reason: error.reason, error: error.message }, 422);
+        }
+        return json({ error: String(error instanceof Error ? error.message : error) }, 400);
+      }
+    }
+    if (url.pathname === "/api/opportunities/batch" && request.method === "POST") {
+      try {
+        const raw = await request.json() as unknown;
+        const list = Array.isArray(raw) ? raw : (raw && typeof raw === "object" && Array.isArray((raw as { items?: unknown }).items) ? (raw as { items: unknown[] }).items : null);
+        if (!list || list.length === 0 || list.length > 20) return json({ error: "Provide an array (or { items: [...] }) of 1 to 20 opportunities" }, 400);
+        const existing = await listOpportunities(env);
+        const known = new Set(existing.map((item) => item.normalizedUrl).filter((value): value is string => Boolean(value)));
+        const saved = [];
+        let skipped = 0;
+        let discarded = 0;
+        for (const entry of list) {
+          const rawEntry = (entry && typeof entry === "object" ? entry : {}) as Partial<import("./types").OpportunityRecord>;
+          const record: import("./types").OpportunityRecord = {
+            ...rawEntry,
+            id: typeof rawEntry.id === "string" && rawEntry.id.trim() ? rawEntry.id : `companion:${crypto.randomUUID()}`,
+            title: typeof rawEntry.title === "string" ? rawEntry.title : "",
+            source: typeof rawEntry.source === "string" && rawEntry.source.trim() ? rawEntry.source : "laptop-companion",
+            kind: rawEntry.kind ?? "employment",
+            status: rawEntry.status ?? "new",
+            remote: typeof rawEntry.remote === "boolean" ? rawEntry.remote : /remote/i.test(`${rawEntry.location || ""} ${rawEntry.title || ""}`),
+            score: typeof rawEntry.score === "number" ? rawEntry.score : 0,
+            discoveredAt: typeof rawEntry.discoveredAt === "string" ? rawEntry.discoveredAt : new Date().toISOString()
+          };
+          const normalized = normalizeOpportunityUrl(typeof record.url === "string" ? record.url : undefined);
+          if (normalized && known.has(normalized)) {
+            skipped += 1;
+            continue;
+          }
+          try {
+            const created = await saveOpportunity(env, record);
+            if (normalized) known.add(normalized);
+            saved.push(created);
+          } catch (error) {
+            if (error instanceof PreFilterRejectedError) {
+              discarded += 1;
+              continue;
+            }
+            throw error;
+          }
+        }
+        return json({ saved: saved.length, skipped, discarded, items: saved }, 201);
+      } catch (error) { return json({ error: error instanceof Error ? error.message : "Batch opportunity upload failed" }, 400); }
+    }
+    if (url.pathname === "/api/companion/heartbeat") {
+      if (request.method === "GET") {
+        const res = await stateStub(env).fetch("https://state/companion/heartbeat");
+        const data = await res.json<{ runners?: import("./types").CompanionHeartbeat[] }>();
+        const parsedHours = Number(env.COMPANION_MAX_SILENCE_HOURS);
+        return json({ runners: data.runners || [], maxSilenceHours: Number.isFinite(parsedHours) && parsedHours >= 1 ? parsedHours : 24 });
+      }
+      if (request.method === "POST") {
+        try {
+          const payload = await request.json() as Record<string, unknown>;
+          const res = await stateStub(env).fetch("https://state/companion/heartbeat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          if (!res.ok) return stateJson(res);
+          const recorded = await res.json<import("./types").CompanionHeartbeat>();
+          if (!recorded.authHealthy || recorded.status === "auth_expired" || recorded.status === "error") {
+            const urgent = [
+              `🚨 Agent 2 Immediate Alert (${recorded.runnerId})`,
+              `Status: ${recorded.status}${recorded.authHealthy ? "" : " (portal cookies/auth expired)"}`,
+              recorded.portals.length ? `Portals: ${recorded.portals.join(", ")}` : "",
+              recorded.note ? `Note: ${recorded.note}` : ""
+            ].filter(Boolean).join("\n");
+            const delivered = await notifyTelegramBrief(env, urgent);
+            if (delivered) {
+              await stateStub(env).fetch("https://state/companion/alerted", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ runnerId: recorded.runnerId, alertedAt: new Date().toISOString() })
+              }).catch(() => undefined);
+            }
+          }
+          return json(recorded, 201);
+        } catch (error) {
+          return json({ error: error instanceof Error ? error.message : "Heartbeat failed" }, 400);
+        }
+      }
+    }
+    if (url.pathname === "/api/gmail/messages" && request.method === "GET") {
+      if (!isGmailConfigured(env)) {
+        return json({ error: "Gmail API is not enabled. Set GMAIL_ENABLED=\"true\" and configure GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GMAIL_REFRESH_TOKEN (or GOOGLE_REFRESH_TOKEN) with Gmail scopes." }, 503);
+      }
+      try {
+        const query = url.searchParams.get("q") || "newer_than:7d";
+        const maxResults = Number(url.searchParams.get("max") || 10);
+        const messages = await listRecentGmailMessages(env, { query, maxResults });
+        return json({ query, count: messages.length, messages });
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "Gmail inbox read failed" }, 502);
+      }
+    }
+    if (url.pathname === "/api/gmail/sync" && request.method === "POST") {
+      if (!isGmailConfigured(env)) {
+        return json({ error: "Gmail API is not enabled. Set GMAIL_ENABLED=\"true\" and configure Gmail OAuth credentials first." }, 503);
+      }
+      try {
+        return json(await processGmailInboxWatch(env));
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "Gmail sync failed" }, 502);
+      }
     }
     if (url.pathname === "/api/applications" && request.method === "GET") return json(await listApplications(env));
     if (url.pathname === "/api/applications" && request.method === "POST") {
@@ -230,6 +407,15 @@ export default {
         new Uint8Array(exportBytes).set(bytes);
         return new Response(exportBytes, { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Content-Disposition": "attachment; filename=personal-agent-draft.docx", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
       } catch (error) { return json({ error: error instanceof Error ? error.message : "Document export failed" }, 400); }
+    }
+    if (url.pathname === "/api/documents/export-pdf" && request.method === "POST") {
+      try {
+        const body = await request.json() as { title?: string; sections?: Array<{ heading?: string; text: string }> };
+        const bytes = createPdf(body.title || "Reviewed draft", body.sections || []);
+        const exportBytes = new ArrayBuffer(bytes.byteLength);
+        new Uint8Array(exportBytes).set(bytes);
+        return new Response(exportBytes, { headers: { "Content-Type": "application/pdf", "Content-Disposition": "attachment; filename=personal-agent-draft.pdf", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+      } catch (error) { return json({ error: error instanceof Error ? error.message : "PDF export failed" }, 400); }
     }
     if (url.pathname === "/api/communications" && request.method === "GET") return json(await listCommunications(env));
     if (url.pathname === "/api/communications" && request.method === "POST") {

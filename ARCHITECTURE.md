@@ -1,209 +1,184 @@
-# Personal Agent - Architecture and AI Maintainer Guide
+# Personal Agent — System Architecture & Maintainer Contract
 
-This document describes the standalone Personal Agent codebase. It is a maintenance contract for future developers and AI coding agents. FUGLU COLLECTION is a separate portfolio project: do not import its code, secrets, database, Worker binding, or deployment configuration here.
+This document is the canonical technical blueprint for the standalone **Personal Agent** platform (`cloudflare-agent`). FUGLU COLLECTION is an unrelated external portfolio project and must never share code, secrets, bindings, or state here.
 
-## 1. Product boundary
+---
 
-The service is a single-owner career/client/outsourcing assistant for Bangladesh-first and international remote work. It stores the owner’s profile, private documents, approved memory, opportunities, applications, drafts, communication records, provider health, usage reservations, and run history. It can discover only configured public feeds, accept user-entered opportunities, draft and rank, and notify the owner. It must not infer permission to scrape gated portals, bypass access controls, contact third parties, submit applications, sign/accept offers, or make commitments. Any such future external action needs an explicit, reviewable owner-confirmation gate.
+## 0. Mandatory Development & Documentation Cycle
 
-## 2. System map
+Every AI session and code change MUST read `CHEAT_SHEET_BY_AI_STUDIO.md` first and obey this continuous 5-step loop:
+
+1. **Discuss & Align First:** Clarify requirements, boundaries, tradeoffs, assumptions, and where a task belongs (Agent 1 Cloud Orchestrator vs. Agent 2 Scheduled Tool Runner) before touching code. Never assume ambiguous details.
+2. **Update `ARCHITECTURE.md`:** Record structural, module, API, storage, provider-routing, or **Locked Decisions** updates here first.
+3. **Track in `WORK_NEEDED.md`:** Queue agreed work cleanly into prioritized bundles (grouping tightly coupled items together).
+4. **Implement & Verify:** Execute **one priority bundle at a time** cleanly in code + unit tests, run `npm test && npx tsc --noEmit --noUnusedLocals --noUnusedParameters && npx wrangler deploy --dry-run`.
+5. **Close the Loop (`WORK_DONE.md`, `ARCHITECTURE.md`, `FEATURES_AND_TECH_TEMPLATE.md`):** Check off completed items in `WORK_NEEDED.md`, append verified evidence in `WORK_DONE.md`, sync `ARCHITECTURE.md` + `FEATURES_AND_TECH_TEMPLATE.md`, and confirm the active baseline remains accurate.
+
+---
+
+## 1. Two-Agent Hybrid Architecture
+
+Cloudflare Workers excel at low-latency 24/7 orchestration, state management, and API routing, while headless browsers and gated portal sessions belong on a scheduled tool-using companion runner.
 
 ```mermaid
 flowchart TB
-  subgraph Edge[Cloudflare account boundary]
-    Browser[Owner browser / phone]
-    Worker[Worker API and dashboard]
-    Telegram[Owner Telegram chat]
-    Cron[Workers Cron]
-    DO[(SQLite Durable Object<br/>PersonalAgentState)]
-    R2[(Private R2 bucket<br/>document bytes)]
-    AI[Workers AI]
-    Worker --> DO
-    Worker --> R2
-    Worker --> AI
-    Cron --> Worker
+  subgraph Channels[Owner Channels]
+    Browser[Web Dashboard<br/>/dashboard]
+    Telegram[Private Telegram Chat<br/>/api/telegram/webhook]
+    GmailIn[Gmail Inbox Alerts & Replies<br/>Gmail API v3]
   end
-  Fallbacks[Optional OpenAI-compatible A / B / paid endpoints]
-  Msg[Optional Telegram / WhatsApp owner notifications]
-  Feeds[Owner-configured HTTPS RSS / Atom feeds]
-  Worker --> Fallbacks
-  Worker --> Msg
-  Telegram -->|Secret-verified webhook| Worker
-  Cron --> Feeds
-  Browser -->|HTTPS + session cookie| Worker
+
+  subgraph Agent1[Agent 1: Cloudflare Worker Orchestrator - 24/7 Edge]
+    API[Worker Router & Auth Gate<br/>src/index.ts]
+    DO[(SQLite Durable Object<br/>PersonalAgentState)]
+    Memory[3-Tier Memory<br/>Permanent Approved + 30-Turn Working + Evolving Persona]
+    Router[Task-Based AI Router<br/>src/providers.ts & src/vision.ts]
+    Cron[Scheduled Cron Triggers<br/>0 2,8,14 * * *]
+    API --> DO
+    DO --> Memory
+    API --> Router
+    Cron --> API
+  end
+
+  subgraph AI[Specialized AI Providers]
+    CF8B[Workers AI 8B Fast<br/>Quick Chat & Triage]
+    CF70B[Workers AI 70B<br/>Reasoning, Drafts & Persona Synthesis]
+    CFVision[Workers AI Llama 3.2 Vision<br/>Screenshot & Image Extraction]
+    ExtFree[Optional External Free / Vision / Paid Endpoints<br/>e.g. Gemini Flash OpenAI-Compatible]
+    Router --> CF8B
+    Router --> CF70B
+    Router --> CFVision
+    Router --> ExtFree
+  end
+
+  subgraph StorageAndSources[External Storage, Mail & Feeds]
+    Drive[(Google Drive API v3<br/>Personal Agent Category Subfolders)]
+    GmailOut[Gmail Send / Read<br/>& Resend Fallback]
+    Feeds[Open Job APIs & RSS/Atom<br/>RemoteOK, Remotive, Arbeitnow]
+    API --> Drive
+    API --> GmailOut
+    Cron --> Feeds
+  end
+
+  subgraph Agent2[Agent 2: Scheduled Remote / Laptop Tool Runner e.g. Antigravity]
+    Runner[Browser / Gated Search / Deep Scraper]
+    Feeder[CLI Batch Feeder<br/>scripts/feed-opportunity.mjs]
+    Runner --> Feeder
+    Feeder -->|HTTPS Bearer ADMIN_TOKEN<br/>POST /api/opportunities/batch| API
+    Runner -->|Reads Profile & Persona<br/>GET /api/profile, /api/persona| API
+    Runner -->|Queues Drafts for Approval<br/>POST /api/communications| API
+  end
+
+  Browser -->|HttpOnly Cookie Session| API
+  Telegram -->|Secret Header Webhook| API
+  GmailIn --> API
 ```
 
-## 3. Trust boundaries and data classification
+---
 
-1. Browser is untrusted input. Every API route except `/health` and the static dashboard must require auth when `REQUIRE_AUTH=true`; mutation routes must enforce same-origin for browser requests.
-2. Worker is the policy boundary. Validate shape, type, range, length, URL protocol, and route-specific semantics before persistence or provider calls. Never place credentials in responses, browser storage, logs, or prompts unless needed for the provider call.
-3. Durable Object holds structured personal state. It is private behind the Worker binding, not an external database endpoint. Keep operations bounded and ensure multi-step claims use storage transactions.
-4. R2 holds uploaded document bytes. Bucket is private. Store only metadata and opaque object keys in the Durable Object. Verify content type/signature/size, authenticate reads/deletes, and roll metadata back if upload persistence fails.
-5. Model providers are external processors. Send only relevant bounded context and approved memory. Treat model output as untrusted and non-authoritative; validate structured output and never execute generated code/actions directly.
-6. Feed content is untrusted prompt material. Bound URL count, protocol, timeout, response bytes, and item count. Do not fetch arbitrary user URLs, internal addresses, or pages behind authentication. Preserve source attribution and be alert for prompt injection.
-7. Telegram/WhatsApp are third-party channels. Only owner-configured destination notifications or explicitly confirmed drafts may be sent. Redact transport errors; never log token-bearing URLs.
+## 2. Three-Tier Memory System
 
-## 4. Request and scheduled flows
+1. **Permanent Approved Memory (`memory`):** Structured profile facts, skills, salary/project floors, work history, and domain rules (`src/memory.ts`, `src/state.ts`).
+   - Dashboard `POST /api/memory` entries start unapproved (`approved: false`) until reviewed.
+   - Owner `/remember <fact>` commands from authenticated Telegram immediately store approved facts.
+2. **Unified Short-Term Working Memory (`shortTermMemory`):**
+   - Stores up to **30 recent turns** (each tagged with `role`, `channel`: `telegram | dashboard | system`, `mode`, `content` up to 1,200 chars, and timestamp).
+   - Shared across Dashboard and Telegram so context carries seamlessly between devices. Last 16 turns are injected into model context (`src/providers.ts`). Cleared via `/reset` or Dashboard button.
+3. **Self-Updating Persona Summary (`personaSummary`):**
+   - Evolving behavioral profile (`summary`, `communicationStyle`, `strengthsAndTraits`, `prioritiesAndBoundaries`, `version`, `turnCountAtLastUpdate`).
+   - Automatically synthesizes recent cross-channel conversations and approved memories every **6 new turns** (`src/persona.ts`), or on-demand via `/evolve` (Telegram) and `POST /api/persona/consolidate` (Dashboard).
+   - Injected as behavioral guidance—never overrides verified facts or negotiation floors.
 
-```mermaid
-sequenceDiagram
-  participant O as Owner
-  participant W as Worker
-  participant D as Durable Object
-  participant M as Model provider
-  participant N as Owner notification
-  O->>W: HTTPS dashboard/API request
-  W->>W: authenticate, origin-check, bound and validate input
-  W->>D: load only necessary profile/state
-  D-->>W: profile + approved, scoped memory
-  W->>M: bounded task/context (only if needed)
-  M-->>W: untrusted text/structured proposal
-  W->>W: validate and label provider/fallback; do not enact third-party action
-  W->>D: persist bounded run/draft/record
-  W->>N: optional owner notification
-  W-->>O: result for owner review
-```
+---
 
-Cron path: trigger -> if disabled, return -> send due application reminder only to owner (mark reminder only after successful delivery) -> fetch configured public feeds within limits -> persist/dedupe -> select up to 15 unreviewed items for that workflow mode -> if none, record safe no-op and return -> run bounded career/outsourcing review -> mark selected opportunity IDs reviewed for that mode only after a non-deterministic provider succeeds. Retry items on future triggers after provider failure. Never add employer outreach to the scheduled path without a new explicit approval design.
+## 3. Google Drive Organized Storage Taxonomy
 
-## 5. Module responsibilities and contracts
+Uploaded documents (`PDF`, `DOCX`, `TXT`, up to 10 MB) are stored privately via **Google Drive API v3** (`src/google-drive.ts`) using `drive.file` scope. Storage is automatically structured under `Personal Agent/` (or configured `GOOGLE_DRIVE_FOLDER_ID`):
 
-| Module | Responsibility | Change contract |
+- `01 - Resumes & CVs/` (`category: "resume"`)
+- `02 - Certificates & Credentials/` (`category: "certificate"`)
+- `03 - Portfolio & Case Studies/` (`category: "portfolio"`)
+- `04 - Working & Misc/` (`category: "other"`)
+- `05 - Active Contracts & Clients/` (`category: "contract"`)
+
+Resolved root and category folder IDs are persisted in Durable Object state (`/drive-folders`) with automatic cache invalidation on Google Drive `404` responses, eliminating repeated folder-search API calls across Worker cold starts. Existing flat files can be sorted cleanly without changing file IDs via `POST /api/documents/organize`, Dashboard **Organize Drive folders**, or Telegram `/drive organize`.
+
+---
+
+## 4. Task-Based AI & Vision Routing
+
+- **Fast Chat & Triage (`chat`, `analysis`):** Workers AI `@cf/meta/llama-3.1-8b-instruct-fast` -> enabled external free fallback A/B -> paid fallback (if enabled & budgeted).
+- **Heavy Reasoning (`reasoning`, `drafting`, `persona`, `outsourcing` mode):**
+  - Default: Workers AI `@cf/meta/llama-3.3-70b-instruct-fp8-fast` -> `8b-fast` -> fallback A/B -> paid.
+  - When `REASONING_PREFER_EXTERNAL="true"`: configured external free models (`fallback-a`, `fallback-b`) first -> Workers AI `70b` -> `8b` -> paid.
+- **Vision & Screenshots (`src/vision.ts`, `POST /api/vision/analyze`):**
+  - Validates PNG, JPEG, or WebP magic bytes (max 4 MB).
+  - Routes to `VISION_PROVIDER_*` (OpenAI-compatible `image_url`, e.g., Gemini 2.5 Flash) when `VISION_PROVIDER_ENABLED="true"`, or falls back to Workers AI `@cf/meta/llama-3.2-11b-vision-instruct`.
+
+---
+
+## 5. Module Inventory & Contracts
+
+| Module | Responsibility | Security & Design Contract |
 |---|---|---|
-| `src/index.ts` | HTTP routing, auth, origin/body-size gates, error boundary | Keep routes thin; no business rule duplication; fail closed on auth/config errors; no raw exception text in logs |
-| `src/state.ts` | Durable Object routes, serialized state, bounded privacy-safe audit events | Treat as internal RPC; validate any state transition; use transactions for races/claims; preserve migration compatibility |
-| `src/types.ts` | Shared domain and binding contracts | Update consumers/tests together; avoid `any` crossing trust boundaries |
-| `src/profile.ts` | Profile validation | Keep salary bounds and list/string limits; use before saving owner-edited profile |
-| `src/memory.ts` | Memory scopes, approval, retrieval | Only approved, relevant, bounded memory enters model context; new memory defaults pending |
-| `src/documents.ts` | R2 upload/list/download/delete and numbered document version lineage | Private bucket, opaque IDs, file bounds/signatures, authenticated access, metadata consistency; new uploads never overwrite prior version bytes |
-| `src/document-text.ts` | User-triggered extraction | CPU/output/page/archive bounds; no implicit persistence; clearly report unsupported scanned PDFs |
-| `src/sources.ts` | RSS/Atom parsing and configured feed fetch | HTTPS only, finite feeds, timeout, bytes/items caps; no portal scraping or URL expansion |
-| `src/opportunities.ts` | URL normalization, dedupe, score, quality flags | Never guess FX or compensation; preserve meaningful URL query IDs; remove only known tracking keys |
-| `src/applications.ts` | Application lifecycle and follow-up timing | Validate allowed stages; reminder dates idempotent per local date |
-| `src/drafts.ts` | AI-assisted application material drafting | Draft only; verified facts exposed; no sending/submission side effects |
-| `src/proposals.ts` | Structured client proposal/SOW drafting | Strict bounded JSON fields; approved context only; draft only; no contact, price invention, or acceptance |
-| `src/portfolio.ts` | Truthful case-study drafting from profile-listed projects | Require project to exist in profile; approved memory only; unknowns explicit; no claims of publication or unsupported metrics |
-| `src/docx-export.ts` | Escaped, bounded DOCX generation | Treat all input as hostile text; only text paragraphs; no macros, links, or embedded files |
-| `src/communications.ts` | Draft validation, negotiation checks, explicit send approval | State transitions must be guarded; binding/out-of-policy values require owner review; never silently auto-send |
-| `src/telegram-webhook.ts` | Owner-only inbound Telegram conversation | Verify Telegram secret header and allowlisted chat ID; deduplicate update IDs with processing/done claim, release on failure and complete on success; do not mark opportunities reviewed or send owner-notification echoes |
-| `src/providers.ts` | Ordered model routing, timeout, fallback, cost/quota guards | Keep provider secrets server-side; bounded output; circuit breaker; paid provider disabled by default; provider response is untrusted |
-| `src/budget.ts` | Daily estimated usage/spend and provider-call reservation | Reserve before call; fail closed when any configured app cap is exhausted; label all caps as estimates/app-level controls |
-| `src/notifications.ts` | Telegram/WhatsApp owner notifications and Resend reviewed outbound email | Validate message/recipient; timeout; use email idempotency; cap attachments; redact exceptions; report success only on actual delivery response |
-| `src/dashboard.ts` | Single-page phone-friendly owner UI | Escape/render user data as text (currently JSON via `textContent`); no secrets in local storage; confirm irreversible send/delete actions |
-| `src/security.ts` | Signed sessions, constant-time token check, origin rule | Secure cookie defaults; session expiry; do not weaken SameSite/HttpOnly/Secure in production |
-| `src/agent.ts` | Orchestration and cron behavior | Only approved context; bounded task; safe run records; no third-party action; skip model on no new work |
-| `src/jobs.ts` | Bounded resumable agent-job queue wrapper and Worker routes | Validate mode/instruction/attempts; atomic claim with lease; requeue failures only below attempt cap; generic errors; no auto-contact |
-| `src/backup.ts` | Encrypted state backup envelope and validated restore | AES-256-GCM with PBKDF2-SHA256 (100,000 iterations, Cloudflare Workers max), random salt/IV, bounded ciphertext/arrays, explicit RESTORE confirmation; never log/store passphrase; exclude R2 bytes |
-| `src/profile-analysis.ts` | Resume-text analysis returning a proposed profile only (not auto-persisted) | Validate model JSON shape before returning; never overwrite approved profile/contact/salary fields without owner action |
+| `src/index.ts` | Auth gate, origin check, body bounds, route dispatch | Fail-closed `REQUIRE_AUTH`; server-side gating of `/dashboard` workspace; rate limiting on expensive AI/send routes |
+| `src/state.ts` | Durable Object RPC (`PersonalAgentState`) | Atomic transactions for send-claims, login rate windows, job claims, and usage reservations |
+| `src/types.ts` | Shared interfaces, `Env`, `ChatTurn`, `PersonaSummary` | Strict typing across boundaries; no secrets in `vars` |
+| `src/agent.ts` | Run orchestration, cron, high-fit auto-briefing & Gmail watcher | Loads shared short-term memory + persona + scoped approved memory; polls tracked Gmail threads + trusted job alerts; auto-drafts up to 3 `score >= 65` non-scam leads with Telegram 1-tap cards; never auto-applies |
+| `src/providers.ts` | Multi-provider task router, timeouts, circuit breakers | `AbortController` timeout enforcement; daily budget reservations; untrusted output framing |
+| `src/persona.ts` | Evolving persona synthesis & periodic reflection | Strict JSON extraction; preserves factual constraints; non-blocking auto-consolidation |
+| `src/vision.ts` | Image/screenshot validation & vision inference | Magic-byte MIME verification; 4 MB cap; external vision -> Workers AI Vision fallback |
+| `src/google-drive.ts` | Google Drive API v3 CRUD + category folder taxonomy | Auto-creates `Personal Agent` & `01`–`05` folders; DO-persisted folder ID cache with 404 self-healing; SHA-256 credential-fingerprinted token cache |
+| `src/gmail.ts` | Gmail API v3 MIME send (with attachments & threading) & watcher read | Gated on `GMAIL_ENABLED="true"`; `In-Reply-To`/`References`/`threadId` correlation; curated `TRUSTED_JOB_ALERT_DOMAINS` filter; optional `GMAIL_REFRESH_TOKEN` override |
+| `src/documents.ts` | File validation, version lineage, Drive organizer | Checks PDF/DOCX/UTF-8 magic bytes; rolls back Drive file if DO metadata save fails |
+| `src/document-text.ts` | Bounded PDF/DOCX/TXT text extraction | On-demand extraction only; no silent memory persistence |
+| `src/sources.ts` | RSS/Atom feeds + Open Job APIs (`RemoteOK`, `Remotive`, `Arbeitnow`) | HTTPS & public-host validation; `OPEN_JOB_APIS_ENABLED="false"` safe default |
+| `src/opportunities.ts` | URL normalization, deterministic `-15%` pre-filter, scoring & risk flags | Discards scam/unpaid/expired & `>15%` below-floor leads pre-LLM; flags `-15%`..`0%` tolerance zone |
+| `src/applications.ts` | Application lifecycle stages & local-timezone follow-ups | Idempotent reminder marking per local date |
+| `src/drafts.ts`, `src/proposals.ts`, `src/portfolio.ts` | Application email/CV, SOW/proposal, case-study drafting | Uses `taskType: "drafting"` + persona; draft-only outputs |
+| `src/docx-export.ts` & `src/pdf-export.ts` | XML-escaped DOCX & Workers-safe PDF generators | Plain text paragraphs only; no macros, active links, or Node `fs` dependencies |
+| `src/communications.ts` | Drafts, policy evaluation, send lock, revise/reject | Uses Gmail API when enabled, else Resend/Telegram/WhatsApp; channel-readiness guard + atomic send claim |
+| `src/notifications.ts` | Telegram (text + inline keyboards), WhatsApp, Resend | Redacted errors; timeout protected; `answerCallbackQuery` support |
+| `src/telegram-webhook.ts` | Owner-only Telegram bot & 1-tap inline cockpit | Secret header + `TELEGRAM_CHAT_ID` check; lease-based update dedup; `comm:*` & `app:*` callbacks (`<= 64B`); `/drafts`, `/approve`, `/reject`, `/remember`, `/memories`, `/persona`, `/evolve`, `/drive`, `/inbox [sync]`, `/reset` |
+| `src/dashboard.ts` | Auth-gated 7-tab workspace UI | Login gate serves zero workspace HTML when logged out; inline `personaSummary` editor (`PUT /api/persona`); DOCX + PDF draft exports; Gmail sync & encrypted backup/restore UI; zero `innerHTML` sinks |
+| `src/security.ts` | HMAC session cookies, constant-time equal, origin & body limits | 8-hour `HttpOnly; Secure; SameSite=Strict` cookie |
+| `src/backup.ts` & `src/jobs.ts` | Encrypted AES-256-GCM state backups & resumable job queue | 100k PBKDF2 Workers cap; preserves `personaSummary`, profile, memory & pipeline; bounded retries & leases |
+| `scripts/feed-opportunity.mjs` | Companion CLI & context/heartbeat runner for Agent 2 | Pulls `/api/profile` + `/api/persona` (`--sync-context`), pushes 1–20 leads (`POST /api/opportunities/batch`), and posts structured heartbeats (`POST /api/companion/heartbeat`) |
 
-## 6. Provider failover contract
+---
 
-Provider order is Workers AI (`@cf/meta/llama-3.1-8b-instruct-fast`) -> enabled fallback A -> enabled fallback B -> paid provider only when explicitly enabled and its estimated daily guard allows reservation -> deterministic safe fallback/error according to existing router behavior. The Cloudflare model identifier is checked against the current model catalog; recheck Cloudflare's model catalog/changelog before upgrading because names and availability change. A provider may be skipped when disabled, missing config, an app-side daily call cap is reached, a usage reservation is denied, a circuit breaker is open, or call fails/times out. Fallback request counters reset on UTC date change and count failed attempts. These are configurable guardrails, not assertions about the provider's current official quota. Dashboard run analytics summarize only the most recent 100 run records.
+## 6. Security & Safety Invariants
 
-When adding a provider: (a) define configuration and data-processing implications; (b) use one adapter that conforms to current response format; (c) cap timeout, request, and output; (d) test success, malformed response, HTTP failure, timeout, disabled/missing key, and paid-budget stop; (e) update manual and operator docs. Do not hard-code model names that can go stale without a configurable override.
+1. Zero workspace HTML or private APIs exposed without a valid session cookie or `Authorization: Bearer` header (`REQUIRE_AUTH` fails closed).
+2. No runtime secret values in `wrangler.jsonc` or git-tracked files; use Cloudflare Secrets and `.dev.vars` locally.
+3. No automated scraping of gated portals (`LinkedIn`, `Facebook`, `Fiverr`) inside the Worker; gated research runs externally in Agent 2 and enters via validated REST APIs.
+4. No autonomous outreach or offer acceptance—outbound client/employer messages stay drafts until owner approval.
 
-## 7. Durable state and migrations
+---
 
-`PersonalAgentState` uses one Durable Object instance for this personal service and stores bounded JSON records under keys defined in `state.ts`. R2 bytes are separate. Current Wrangler migration uses `new_sqlite_classes` for `PersonalAgentState`. Deployed migration tags are append-only history; never edit or delete an already deployed migration to make local dry-run pass. Add a new migration tag and test compatibility. Before destructive data/schema changes: export test data, define backward/forward behavior, test both old and new records, and describe rollback limits. Worker code rollback does not roll back durable storage writes or migrations.
+## 7. Locked Decisions (Rejected Approaches — Do Not Re-Propose)
 
-Current state categories: profile, memory, provider usage, document metadata, opportunities, applications, communications, service packages, negotiation policy, provider health/circuit state, login attempt window, bounded agent runs, bounded agent jobs, retention policy, rate-limit windows, and a bounded deduplication window of Telegram update IDs (no message text). Exports include user-owned categories plus diagnostics; encrypted state backups include profile, memory, opportunities, applications, communications, services, policy, and retention policy only, excluding R2 document bytes/metadata, jobs, runs/audit/usage/health, and rate-limit/dedup windows. Restore is owner-triggered, requires explicit confirmation and validated payload, writes in a transaction, and never restores R2 bytes. Do not include provider credentials or raw CV extraction in history.
+- **No Cloudflare R2 Storage:** R2 was removed to eliminate credit-card billing dependency; document storage uses **Google Drive API v3** (`drive.file` scope) exclusively.
+- **No Gated Portal Scraping Inside the Worker:** LinkedIn, Facebook, Fiverr, Upwork, and Bdjobs must never be scraped inside `cloudflare-agent`. Gated discovery belongs in Agent 2 (remote/local scheduled runner) feeding `POST /api/opportunities/batch`.
+- **No Autonomous Client Send / Offer Acceptance:** Every client email, WhatsApp reply, or binding price commitment must pause in `draft` until explicit owner approval.
+- **No Unauthenticated Workspace Leakage:** `/dashboard` serves only a login card when unauthenticated; zero workspace HTML, API endpoints, or profile state load pre-auth.
+- **No Secrets in `wrangler.jsonc` or Client JS:** Runtime tokens and OAuth credentials belong strictly in Cloudflare Secrets / `.dev.vars` (or user-local env vars for Agent 2).
+- **No FUGLU Mixing:** FUGLU COLLECTION is an unrelated portfolio project and never shares code, state, bindings, or secrets with this repository.
+- **Hard `-15%` Compensation Floor Filter:** Explicit salaries/projects more than `15%` below configured BDT minimums (`< floor * 0.85`), scam/spam, or expired listings are discarded immediately at intake (zero storage, zero AI tokens). Leads within `-15%` to `0%` of the floor are kept and flagged for counter-offer.
+- **WhatsApp Is Client-Only (Deferred to Next Version):** Owner command & 1-tap approval stays exclusively on **Telegram**; WhatsApp is reserved strictly for client outreach/conversations (approval-gated) and is **deferred out of the current version** to the next version.
+- **Voice / Call Provider Deferred to Next Version:** Evaluated Twilio Voice (requires paid carrier/minutes billing and phone KYC), Vapi/Retell AI (paid per-minute voice AI billing), and manual Telegram voice/Meet links. To keep v1 free-tier-first with zero telephony billing dependencies, live voice/call integration is **deferred to the next version**; interviews and calls continue to be coordinated via Gmail/Telegram drafts.
 
-## 8. Security and privacy invariants (must not regress)
+---
 
-- Production API auth remains enabled. The dashboard token is submitted only to sign-in and replaced with an eight-hour signed `HttpOnly; Secure; SameSite=Strict` cookie. Do not persist the token in JS storage.
-- Every mutating browser request is same-origin checked; preserve cross-origin rejection.
-- Enforce request-body bounds and field-level limits before expensive parsing/model work. Consider chunked requests without Content-Length as well; do not trust that header alone.
-- Keep atomic Durable Object rate limits for expensive AI/draft/send/extract operations and a separate general mutation cap; update this guide and tests if thresholds change.
-- Never render untrusted HTML. Use `textContent` or proper escaping; do not interpolate stored user content into markup.
-- Never log request bodies, CV/profile text, API tokens, full recipient/message, or raw provider errors. Store generic failure labels where possible.
-- Audit events contain only internal method/path/status/time and are retained to a maximum of 500 events from 90 days; they are not a full compliance audit or tamper-proof log.
-- Documents are private. Do not make R2 public. Keep content extraction user-triggered and bounded; extracted text is not automatically remembered.
-- New memory requires explicit approval; relevance selection is mode/query scoped and capped.
-- Paid fallback is false by default and daily-estimate guarded. No paid provider call if disabled or over budget.
-- Never add automatic application submission, employer/client outreach, offer acceptance, or signature without a conspicuous confirmation step and durable idempotency.
-- Data export/delete are destructive/privacy operations. Confirm deletion in UI and test on synthetic data first.
-- Encrypted state backups use a passphrase supplied only for that request; never persist, log, or prompt it. Wrong passphrase/tamper must fail closed. Backups exclude R2 document bytes; document backup must be handled separately.
-- Retention pruning is owner-triggered and must never remove drafts, approved/sending communications, or core profile/memory/opportunity/application/service/policy state. Job retries are bounded by `maxAttempts` and lease expiry.
+## 8. Target Hybrid Enhancements `[Prioritized in WORK_NEEDED.md]`
 
-## 9. Local development and test strategy
+1. **Drive Caching, `05 - Active Contracts & Clients`, & Pre-LLM Filter (`Bundle 1` — Completed):** Persists resolved Drive root/category folder IDs inside Durable Object state (with 404 self-healing), adds `contract` category (`05 - Active Contracts & Clients/`), and enforces deterministic `-15%` / scam / expiry filtering before storage or LLM calls.
+2. **1-Tap Telegram Decision Loop (`Bundle 2` — Completed):** Pre-drafts high-fit responses (`score >= 65`, non-scam, capped at 3 per cron run) and pushes "Why it fits / Rate & Risk / Draft preview" cards with 1-tap inline buttons (`comm:send|rev|rej`, `app:keep|rev|rej`, `/drafts`, `/approve`, `/reject`).
+3. **Two-Way Gmail Loop & Threading (`Bundle 3` — Completed, Quota-Saving Scope):** Correlates outbound Gmail sends via `externalThreadId` + `In-Reply-To`/`References` headers; polls *only* replies on tracked agent threads plus unread emails from curated reputable job-alert domains (`remoteok.com`, `remotive.com`, `weworkremotely.com`, `wellfound.com`, `himalayas.app`, `workingnomads.com`, `toptal.com`, `upwork.com`, `fiverr.com`, `linkedin.com`, `indeed.com`, `glassdoor.com`, `bdjobs.com`, `chakri.com`) backed by a 500-ID Durable Object deduplication cursor; evaluates inbound offers against `NegotiationPolicy`, pushes Telegram Bundle 2 approval cards, and exposes `POST /api/gmail/sync` + `/inbox sync`.
+4. **Companion Heartbeat & Dead-Man's Switch (`Bundle 4` — Completed):** `POST/GET /api/companion/heartbeat` tracks Agent 2 runner health, portal cookies, and run counts; triggers immediate Telegram alerts on `auth_expired`/`error` heartbeats and cron dead-man's switch alerts when a registered runner exceeds `COMPANION_MAX_SILENCE_HOURS` (default `24h`), paired with upgraded `scripts/feed-opportunity.mjs` (`--sync-context`, auto-heartbeat).
+5. **WhatsApp Client Channel Hardening (`Bundle 5` — Deferred to Next Version):** Architectural blueprint forwarded for the next version:
+   - **Signature-Verified Two-Way Client Webhook (`src/whatsapp-webhook.ts`, `src/index.ts`):** `GET /api/whatsapp/webhook` (Meta `hub.mode=subscribe` + constant-time `WHATSAPP_VERIFY_TOKEN` challenge) and `POST /api/whatsapp/webhook` (raw-body HMAC-SHA256 `X-Hub-Signature-256` verification via `WHATSAPP_APP_SECRET`, ignoring `statuses[]` and mismatched `phone_number_id`, 500-ID DO `wamid` deduplication, zero owner command parsing).
+   - **Client Correlation & 1-Tap Telegram Approval (`src/whatsapp-webhook.ts`, `src/state.ts`):** Normalized E.164 phone & `context.id` (`wamid`) correlation against `CommunicationRecord`/`OpportunityRecord`/`ApplicationRecord`, BDT floor check (`extractInboundOfferBDT` + `evaluateNegotiationPolicy`), draft-only AI reply saved as `CommunicationRecord`, and 1-tap approval cards pushed to Telegram (`comm:send|rev|rej`).
+   - **24-Hour Service Window & Meta Template Messaging (`src/notifications.ts`, `src/communications.ts`):** Track per-phone `lastInboundAt` in Durable Object state; support Meta-approved `type: "template"` payloads (`templateName`, `templateLanguage`, `templateParams`) for outreach/follow-ups outside Meta's 24h customer-service window; return/persist `externalMessageId` (`wamid`); restrict owner `notify()` strictly to Telegram.
+6. **Multi-Pool Free Quota Stacking:** Combine Workers AI (10k Neurons/day), Google AI Studio Gemini API (via `FREE_FALLBACK_A_*` / `VISION_PROVIDER_*`), Antigravity weekly agent quota + BYOK key, and deterministic pre-filtering so zero free quotas get wasted on low-value work.
 
-```bash
-npm ci
-npm test
-npm run typecheck
-npx wrangler deploy --dry-run
-npm audit --omit=dev
-git diff --check
-```
-
-The suite includes pure domain tests plus a Durable Object state harness that exercises memory approval/export, atomic communication claiming, daily provider-budget reservation validation, health, destructive reset, encrypted backup roundtrip/tamper validation, retention pruning, and resumable job claim/retry limits. This is not a substitute for Cloudflare's SQLite implementation: run the manual's deployment smoke tests against a disposable account namespace before relying on persistence or recovery behavior. Do not interpret unit coverage as a claim that every remote integration has been tested.
-
-Tests should prioritize boundary conditions and safety properties, not only happy paths: malformed JSON, long inputs, unsupported MIME/magic, duplicate records, scoped/unapproved memory, origin/session tamper/expiry, notification failure, concurrent send claim, budget rollover, provider timeout/malformed output, feed caps, and data deletion consistency. Add tests before changing a safety boundary. Use synthetic fixture data; never commit a real resume or production export.
-
-For runtime behavior, use Wrangler local development with synthetic data and fake/test endpoints. Do not point failure tests at real recipients or accidentally enabled paid keys. Integration tests that require account credentials must remain opt-in and must not print secrets.
-
-The default `npm run dev` selects `wrangler.local.jsonc`, which omits the `AI` binding to avoid Wrangler's remote AI proxy/authentication dependency. The provider router then exercises a configured compatible fallback or its deterministic response. Production `wrangler.jsonc` includes the Workers AI binding. A real Workers AI inference call requires the account-backed binding and may consume account quota; keep this distinction explicit in test reports.
-
-## 10. AI coding agent operating instructions
-
-1. Read `ARCHITECTURE.md`, `USER_MANUAL.md`, `WORK_NEEDED.md`, then the relevant implementation and tests. Keep this repository separate from FUGLU. Check section 13 and the "Post-review follow-up" checklist first: those findings were documented by a read-only review and are NOT fixed until the checklist boxes are checked with evidence.
-2. Inspect current git status first and preserve all user changes. Never reset, discard, or overwrite unrelated work.
-3. Convert one checklist item into a small, testable scope. Update `WORK_NEEDED.md` only when evidence says it is done; append dated evidence and verification commands to `WORK_DONE.md` after implementation.
-4. Trace route -> validation -> domain module -> state/R2 -> response before changing behavior. Find every caller and test. Do not patch only the UI or only the backend when a feature crosses both.
-5. State assumptions; do not invent third-party API policy or free quotas. Verify changing platform/provider facts with authoritative current docs when relevant.
-6. Implement via minimal modular edits. Add regression tests for the bug and at least one adversarial/boundary case. Avoid unnecessary refactors or new dependencies.
-7. Run all commands in section 9. Inspect the diff and ensure docs match actual behavior. Report failures and external blockers plainly.
-8. Never call a local build production-ready by itself. Live Cloudflare deployment, secret binding, real provider/channel tests, account-specific cost/limit review, backup/restore rehearsal, and security review require the owner’s environment and must be explicitly marked outstanding until completed.
-
-## 11. Known external/unfinished boundaries
-
-No live Cloudflare account is assumed available in the coding environment. Do not attempt live deployment unless owner credentials are independently available and the owner explicitly requests deployment. LinkedIn/Bdjobs/Facebook integrations need current policy/API review and may remain manual. OCR, inbound email, voice, exact provider metering, and live penetration review are not claimed complete unless checklist evidence is added. Encrypted state backup/restore and a bounded resumable agent-job queue are implemented locally but not live-verified; they exclude R2 document bytes. Reviewed outbound email is implemented but not live-verified. The current bounded audit records metadata but is not tamper-proof. Source governance and stop conditions are documented in `CONNECTOR_POLICY.md`; deployment/recovery steps are in `DEPLOYMENT.md`.
-
-## 12. First-deployment confidence boundary
-
-The local acceptance baseline is `npm run verify`: all Vitest tests pass, TypeScript has no errors, Wrangler produces a dry-run bundle with the expected bindings, production dependency audit is clean, and `git diff --check` is clean. Re-run this baseline twice from a clean command invocation before handoff and record results. Even two identical local passes cannot validate account IDs, binding permissions, migrations against a real namespace, real model response formats, provider quotas, WhatsApp/Telegram credentials, cron delivery, or restore procedures. Keep scheduled work and paid fallback disabled until the owner finishes those live checks.
-
-The workflow is intentionally conservative: the agent can discover configured public feeds, score and draft, but portal intake remains user-assisted; it does not auto-apply, negotiate binding terms, sign, or promise delivery. Telegram is owner-only conversational input. Outbound employer email is an explicitly approved Resend send; it requires a verified sender domain and a sending-only API key. Inbound email/reply ingestion and voice are not implemented. Do not treat a local mocked email call as delivery verification.
-
-## 14. Offline completion addendum (2026-12-23, opencode)
-
-> Added by opencode (`deepseek-v4.1-flash-free`) after the owner requested all locally feasible work without commands, git, Cloudflare, or external connections.
-
-- Implemented retention policy + owner-triggered prune and encrypted AES-256-GCM state backup/restore (`src/backup.ts`, state/index/routes, tests, `DEPLOYMENT.md`).
-- Implemented bounded Durable Object agent-job queue with atomic claim, lease, attempt cap, and failure requeue (`src/jobs.ts`, state/index routes, tests).
-- Added `CONNECTOR_POLICY.md`, `DEPLOYMENT.md`, and static security review record; updated `README.md`, `ARCHITECTURE.md`, `WORK_NEEDED.md`, `WORK_DONE.md`.
-- **Verification update:** Subsequently rechecked and adjusted (`backup.ts` capped at 100,000 PBKDF2 iterations for Cloudflare Workers Web Crypto compatibility, proper folder layout restored, and unit tests added). Run `npm run verify` twice locally and complete live smoke tests before relying on production.
-- Remaining open items are account/policy dependent: Bdjobs/LinkedIn/Facebook connectors, voice provider selection, live penetration test, live Cloudflare/provider/channel/restore checks.
-
-## 13. Architecture review findings (documented 2026-12-23, resolved locally)
-
-> Status: **All five findings (F1–F5) are resolved in `src/`**, with F6 verification logged in `WORK_DONE.md`. Original review notes are kept below for audit history.
->
-> Per-finding status (append-only, signed): **F1 RESOLVED 2026-12-23 by opencode (`deepseek-v4.1-flash-free`)** — pending filtering now precedes ranking/capping and `runAgent` context uses pending items; regression tests added; `npm run verify` passed 38/38. **F2 RESOLVED 2026-12-23 by opencode (`deepseek-v4.1-flash-free`)** — `withTimeout` now aborts fallback/provider `fetch` via `AbortController` on timeout; host-binding Cloudflare call has no abort hook so it remains raced; timeout regression test added; `npm run verify` passed 39/39. **F3 RESOLVED 2026-12-23 by opencode (`deepseek-v4.1-flash-free`)** — added `isPublicFeedHostname` rejecting private/loopback/link-local/CGNAT/reserved IPv4 and local/private/documentation IPv6 literals plus `.local`; runtime DNS checks remain a documented residual limit; `npm run verify` passed 40/40. **F4 RESOLVED 2026-12-23 by opencode (`deepseek-v4.1-flash-free`)** — `stateJson` applies `no-store`/`nosniff`/`Referrer-Policy`/`X-Frame-Options` to proxied state JSON and Bearer auth uses `constantTimeEqual`; header/auth test added; `npm run verify` passed 41/41. **F5 RESOLVED 2026-12-23 by opencode (`deepseek-v4.1-flash-free`)** — Telegram claim is now processing/done with a 120s lease, `/telegram/update/release` on failure and `/telegram/update/complete` on success preserve retry-safety for 7 days/1000 updates; retry test added; `npm run verify` passed 43/43. **F6 COMPLETED 2026-12-23 by opencode (`deepseek-v4.1-flash-free`)** — two consecutive `npm run verify` passes each passed 43/43 tests, typecheck, Wrangler production dry-run, 0 production dependency vulnerabilities, and whitespace check; evidence logged in `WORK_DONE.md`. All code findings from this review are resolved locally; live Cloudflare/provider/channel/restore gates in sections 11-12 remain open and untested.
-
-1. **Scheduled review can starve unreviewed opportunities (contract breach of section 4).**
-   - Where: `src/agent.ts` (`selectPendingAgentOpportunities`, `profileContext`, `runAgent`).
-   - Reason: `selectAgentOpportunities` slices to the top 15 first, and only then does `selectPendingAgentOpportunities` filter out items already marked reviewed for that mode. Once the top 15 are reviewed, pending is empty and lower-scored unreviewed items are never selected, never sent to a provider, and never marked. `profileContext`/`runAgent` also select from all opportunities rather than pending ones, so context and review-marking can include already-reviewed items instead of the intended up-to-15 unreviewed set.
-   - Required fix: filter unreviewed (for the mode) before ranking/capping, build provider context and review-marking from that pending set, and add a regression test where the top 15 are reviewed and lower-ranked pending items still get selected/reviewed.
-
-2. **Provider timeout does not cancel the underlying request.**
-   - Where: `src/providers.ts` (`withTimeout`, `openAICompatible`, `runAI` Cloudflare call).
-   - Reason: `Promise.race` rejects on timeout but the `fetch` / `env.AI.run` promise keeps running, so a slow provider can still consume quota/CPU after the router moved on. The doc's timeout guardrail is enforced only at the result layer, not on the request.
-   - Required fix: pass an abort mechanism (e.g. `AbortSignal.timeout`/`AbortController` cleared on completion) to `fetch`; handle cancellation for `env.AI.run` where the runtime allows; add a timeout test asserting no late usage/response.
-
-3. **Feed fetch host check is incomplete for internal addresses.**
-   - Where: `src/sources.ts` (`discoverConfiguredFeeds`).
-   - Reason: the check blocks `localhost`, `*.localhost`, and `*.internal`, but not private/loopback/link-local IP literals (`127.0.0.1`, `10.x`, `172.16-31.x`, `192.168.x`, `169.254.169.254`, `[::1]`, `fc00::/7`, `fe80::/10`) or DNS resolving to those ranges. Section 3 item 6 says internal addresses must not be fetched.
-   - Required fix: reject private/loopback/link-local literal hosts (IPv4 and IPv6) before fetch; consider resolving/denying non-public addresses at runtime if the platform permits; add boundary tests.
-
-4. **Private JSON pass-through routes lose hardening headers; bearer check not constant-time.**
-   - Where: `src/index.ts` (`GET /api/profile`, `/api/memory`, `/api/usage`, `/api/services`, `/api/policy` raw responses; `validSession` bearer comparison).
-   - Reason: these routes forward the DO response with only `Content-Type: application/json`, omitting the `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `X-Frame-Options` headers applied by the `json()` helper, so personal data may be cached by the browser. The `Authorization: Bearer` comparison also uses `===` instead of the constant-time helper used elsewhere.
-   - Required fix: route these responses through the hardened JSON helper (or equivalent headers) and compare bearer tokens with `constantTimeEqual`; add a route header test.
-
-5. **Telegram update claim happens before processing success.**
-   - Where: `src/telegram-webhook.ts` (`handleTelegramWebhook`).
-   - Reason: the update ID is claimed durably before running the agent and sending the reply. If processing or reply delivery fails, Telegram's retry is treated as a duplicate and the message is permanently dropped (webhook returns 503, but retries return `{ok:true, duplicate:true}`).
-   - Required fix: either claim only on successful processing (risk duplicate processing) or track a failed/retryable state with a short lease/attempt cap so legitimate retries can reprocess; document the chosen dedup semantics and test failure-then-retry.
-
-Reviewer signature: opencode (model `deepseek-v4.1-flash-free`), 2026-12-23. Findings recorded from a read-only review of the files listed above; no code was changed in that review.

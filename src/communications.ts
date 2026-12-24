@@ -1,15 +1,20 @@
-import type { CommunicationRecord, Env, NegotiationPolicy } from "./types";
+import type { CommunicationChannel, CommunicationRecord, Env, NegotiationPolicy, PersonaSummary } from "./types";
 import { stateStub } from "./state";
 import { sendMessage } from "./notifications";
 import { sendEmail } from "./notifications";
 import { listDocuments } from "./documents";
 import { getDriveFile } from "./google-drive";
+import { isGmailConfigured, sendGmailMessage } from "./gmail";
+import { runAI } from "./providers";
 
 export async function listCommunications(env: Env): Promise<CommunicationRecord[]> {
   return await stateStub(env).fetch("https://state/communications").then((response) => response.json<CommunicationRecord[]>());
 }
 
-type CommunicationDraftInput = Pick<CommunicationRecord, "channel" | "recipient" | "subject" | "body" | "relatedOpportunityId" | "relatedApplicationId" | "attachmentDocumentIds">;
+type CommunicationDraftInput = Pick<
+  CommunicationRecord,
+  "channel" | "recipient" | "subject" | "body" | "relatedOpportunityId" | "relatedApplicationId" | "attachmentDocumentIds" | "externalThreadId" | "inReplyToMessageId"
+>;
 
 export async function createCommunicationDraft(env: Env, input: CommunicationDraftInput): Promise<CommunicationRecord> {
   if (!input || !["telegram", "whatsapp", "email"].includes(input.channel)) throw new Error("unsupported communication channel");
@@ -31,6 +36,8 @@ export async function createCommunicationDraft(env: Env, input: CommunicationDra
     id: crypto.randomUUID(), channel: input.channel, recipient: input.recipient.trim(),
     subject: input.subject?.trim(), body: input.body.trim(),
     relatedOpportunityId: input.relatedOpportunityId, relatedApplicationId: input.relatedApplicationId, attachmentDocumentIds,
+    externalThreadId: typeof input.externalThreadId === "string" && input.externalThreadId.trim() ? input.externalThreadId.trim().slice(0, 200) : undefined,
+    inReplyToMessageId: typeof input.inReplyToMessageId === "string" && input.inReplyToMessageId.trim() ? input.inReplyToMessageId.trim().slice(0, 300) : undefined,
     status: "draft", createdAt: new Date().toISOString()
   };
   return await stateStub(env).fetch("https://state/communications", {
@@ -62,7 +69,28 @@ export async function approveAndSend(env: Env, id: string): Promise<Communicatio
         if (bytes.byteLength > 5 * 1024 * 1024) throw new Error("Email attachment unavailable or too large");
         attachments.push({ name: document.name, contentType: document.contentType, bytes });
       }
-      await sendEmail(env, record.recipient, record.subject || "", record.body, attachments, record.id);
+      let externalMessageId: string | undefined;
+      let externalThreadId: string | undefined;
+      if (isGmailConfigured(env)) {
+        const sent = await sendGmailMessage(env, {
+          to: record.recipient,
+          subject: record.subject || "",
+          body: record.body,
+          from: env.EMAIL_FROM || undefined,
+          threadId: record.externalThreadId,
+          inReplyTo: record.inReplyToMessageId,
+          references: record.inReplyToMessageId,
+          attachments
+        });
+        externalMessageId = sent.messageId;
+        externalThreadId = sent.threadId;
+      } else {
+        await sendEmail(env, record.recipient, record.subject || "", record.body, attachments, record.id);
+      }
+      return await stateStub(env).fetch("https://state/communications", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, status: "sent", approvedAt, sentAt: new Date().toISOString(), externalMessageId, externalThreadId })
+      }).then((response) => response.json<CommunicationRecord>());
     } else await sendMessage(env, record.channel, record.recipient, record.body);
     return await stateStub(env).fetch("https://state/communications", {
       method: "PATCH", headers: { "Content-Type": "application/json" },
@@ -74,6 +102,53 @@ export async function approveAndSend(env: Env, id: string): Promise<Communicatio
       body: JSON.stringify({ id, status: "failed", approvedAt, error: "Outbound delivery failed. Check channel setup and provider status; raw transport details were withheld." })
     }).then((response) => response.json<CommunicationRecord>());
   }
+}
+
+export function isChannelReadyForSend(env: Env, channel: CommunicationChannel): { ready: boolean; reason?: string } {
+  if (channel === "email") {
+    if (isGmailConfigured(env)) return { ready: true };
+    if ((env.EMAIL_ENABLED || "").toLowerCase() === "true" && env.RESEND_API_KEY && env.EMAIL_FROM) return { ready: true };
+    return { ready: false, reason: "Email sending is disabled. Enable GMAIL_ENABLED or Resend EMAIL_ENABLED before sending." };
+  }
+  if (channel === "whatsapp") {
+    if (env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID) return { ready: true };
+    return { ready: false, reason: "WhatsApp Cloud API credentials are not configured." };
+  }
+  if (env.TELEGRAM_BOT_TOKEN) return { ready: true };
+  return { ready: false, reason: "Telegram bot token is not configured." };
+}
+
+export async function rejectCommunication(env: Env, id: string): Promise<CommunicationRecord> {
+  const records = await listCommunications(env);
+  const record = records.find((item) => item.id === id);
+  if (!record) throw new Error("communication not found");
+  if (!["draft", "approved"].includes(record.status)) throw new Error("communication is already finalized");
+  return await stateStub(env).fetch("https://state/communications", {
+    method: "PATCH", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, status: "rejected" })
+  }).then((response) => response.json<CommunicationRecord>());
+}
+
+export async function reviseCommunicationDraft(env: Env, id: string, feedback?: string): Promise<CommunicationRecord> {
+  const records = await listCommunications(env);
+  const record = records.find((item) => item.id === id);
+  if (!record) throw new Error("communication not found");
+  if (record.status !== "draft") throw new Error("only draft messages can be revised");
+  const personaSummary = await stateStub(env).fetch("https://state/persona").then((r) => (r.ok ? r.json<PersonaSummary>() : undefined)).catch(() => undefined);
+  const aiRes = await runAI(env, {
+    mode: "outsourcing",
+    taskType: "drafting",
+    personaSummary,
+    requestId: crypto.randomUUID(),
+    instruction: `Revise and strengthen the following ${record.channel} draft so it is clearer, concise, persuasive, and protects negotiation boundaries. Return plain message text only (no markdown code fences or JSON).${feedback ? ` Owner feedback: ${feedback}` : ""}`,
+    context: `Subject: ${record.subject || "(none)"}\nRecipient: ${record.recipient}\nCurrent draft:\n${record.body}`
+  });
+  const revisedBody = aiRes.text.trim().slice(0, 4000);
+  if (!revisedBody) throw new Error("revised draft was empty");
+  return await stateStub(env).fetch("https://state/communications", {
+    method: "PATCH", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, body: revisedBody })
+  }).then((response) => response.json<CommunicationRecord>());
 }
 
 export function evaluateNegotiationPolicy(policy: NegotiationPolicy, input: { topic: string; proposedValueBDT?: number; valueKind?: "monthly_salary" | "project_value"; binding?: boolean }) {

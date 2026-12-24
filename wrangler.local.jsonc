@@ -43,6 +43,12 @@
     "EMAIL_FROM": "",
     "REQUIRE_AUTH": "true",
     "PUBLIC_JOB_FEEDS": "",
+    "OPEN_JOB_APIS_ENABLED": "false",
+    "GMAIL_ENABLED": "false",
+    "REASONING_PREFER_EXTERNAL": "false",
+    "VISION_PROVIDER_ENABLED": "false",
+    "VISION_PROVIDER_BASE_URL": "",
+    "VISION_PROVIDER_MODEL": "",
     "GOOGLE_DRIVE_FOLDER_ID": ""
   }
 }

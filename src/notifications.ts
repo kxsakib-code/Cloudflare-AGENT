@@ -1,15 +1,55 @@
 import type { Env } from "./types";
 
+export interface TelegramInlineButton {
+  text: string;
+  callback_data?: string;
+  url?: string;
+}
+
+export async function sendTelegramMessage(
+  env: Env,
+  recipient: string,
+  message: string,
+  options: { inlineKeyboard?: TelegramInlineButton[][] } = {}
+): Promise<void> {
+  if (!recipient.trim() || recipient.length > 254) throw new Error("invalid recipient");
+  if (!message.trim() || message.length > 4000) throw new Error("message must be 1 to 4000 characters");
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is not configured");
+  const payload: Record<string, unknown> = { chat_id: recipient, text: message };
+  if (options.inlineKeyboard?.length) {
+    payload.reply_markup = { inline_keyboard: options.inlineKeyboard };
+  }
+  const url = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`;
+  const response = await fetch(url, {
+    method: "POST",
+    signal: AbortSignal.timeout(10000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  if (!response.ok) throw new Error(`Telegram HTTP ${response.status}`);
+}
+
+export async function answerTelegramCallback(env: Env, callbackQueryId: string, text?: string): Promise<void> {
+  if (!env.TELEGRAM_BOT_TOKEN || !callbackQueryId.trim()) return;
+  const url = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`;
+  await fetch(url, {
+    method: "POST",
+    signal: AbortSignal.timeout(8000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      callback_query_id: callbackQueryId,
+      text: text ? text.slice(0, 190) : undefined
+    })
+  }).catch(() => undefined);
+}
+
 export async function sendMessage(env: Env, channel: "telegram" | "whatsapp", recipient: string, message: string): Promise<void> {
   if (channel !== "telegram" && channel !== "whatsapp") throw new Error("unsupported outbound channel");
   if (!recipient.trim() || recipient.length > 254) throw new Error("invalid recipient");
   if (!message.trim() || message.length > 4000) throw new Error("message must be 1 to 4000 characters");
   const signal = AbortSignal.timeout(10000);
   if (channel === "telegram") {
-    if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is not configured");
-    const url = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`;
-    const response = await fetch(url, { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: recipient, text: message }) });
-    if (!response.ok) throw new Error(`Telegram HTTP ${response.status}`);
+    await sendTelegramMessage(env, recipient, message);
     return;
   }
   if (!env.WHATSAPP_ACCESS_TOKEN || !env.WHATSAPP_PHONE_NUMBER_ID) throw new Error("WhatsApp credentials are not configured");
@@ -22,6 +62,21 @@ export async function sendMessage(env: Env, channel: "telegram" | "whatsapp", re
     signal, body: JSON.stringify({ messaging_product: "whatsapp", to: recipient, type: "text", text: { body: message } })
   });
   if (!response.ok) throw new Error(`WhatsApp HTTP ${response.status}`);
+}
+
+export async function notifyTelegramBrief(
+  env: Env,
+  message: string,
+  inlineKeyboard?: TelegramInlineButton[][]
+): Promise<boolean> {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return false;
+  try {
+    await sendTelegramMessage(env, env.TELEGRAM_CHAT_ID, message.slice(0, 4000), { inlineKeyboard });
+    return true;
+  } catch {
+    console.error(JSON.stringify({ event: "notification_failed", channel: "telegram_brief", error: "delivery_failed" }));
+    return false;
+  }
 }
 
 export async function notify(env: Env, message: string): Promise<boolean> {

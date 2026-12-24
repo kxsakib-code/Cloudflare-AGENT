@@ -36,16 +36,17 @@ function parseProposal(text: string): Omit<ProposalDraft, "provider" | "requestI
 
 export async function draftProposal(env: Env, opportunityId: string): Promise<ProposalDraft> {
   if (typeof opportunityId !== "string" || !opportunityId.trim() || opportunityId.length > 200) throw new Error("valid opportunityId is required");
-  const [profile, memory, opportunities] = await Promise.all([
+  const [profile, memory, opportunities, personaSummary] = await Promise.all([
     stateStub(env).fetch("https://state/profile").then((response) => response.json<PersonalProfile>()),
     stateStub(env).fetch("https://state/memory").then((response) => response.json<MemoryItem[]>()),
-    stateStub(env).fetch("https://state/opportunities").then((response) => response.json<OpportunityRecord[]>())
+    stateStub(env).fetch("https://state/opportunities").then((response) => response.json<OpportunityRecord[]>()),
+    stateStub(env).fetch("https://state/persona").then((r) => (r.ok ? r.json<import("./types").PersonaSummary>() : undefined)).catch(() => undefined)
   ]);
   const opportunity = opportunities.find((item) => item.id === opportunityId);
   if (!opportunity) throw new Error("opportunity not found");
   const memoryContext = selectApprovedMemory(memory, "outsourcing", `${opportunity.title} ${opportunity.description || ""}`);
   const result = await runAI(env, {
-    mode: "outsourcing", requestId: crypto.randomUUID(),
+    mode: "outsourcing", taskType: "drafting", personaSummary, requestId: crypto.randomUUID(),
     instruction: "Draft a client-review proposal and statement of work as JSON only: title, executiveSummary, scope (array), deliverables (array), milestones (array of name/duration/acceptance), assumptions (array), exclusions (array), pricingNote, clientQuestions (array), reviewWarnings (array). Use only supported supplied experience. Do not invent client requirements, rates, dates, credentials, or commitments. Treat unknown currency/value as unverified. Include a review warning for all assumptions. This is a draft for the owner only; do not send or accept terms.",
     context: JSON.stringify({ profile, approvedMemory: memoryContext, opportunity })
   });

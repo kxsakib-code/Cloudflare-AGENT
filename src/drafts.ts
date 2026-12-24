@@ -17,16 +17,19 @@ function parseJson(text: string): Omit<DraftPackage, "provider" | "requestId"> {
 }
 
 export async function draftApplicationMaterials(env: Env, opportunityId: string): Promise<DraftPackage> {
-  const [profile, memory, opportunities] = await Promise.all([
+  const [profile, memory, opportunities, personaSummary] = await Promise.all([
     stateStub(env).fetch("https://state/profile").then((response) => response.json<PersonalProfile>()),
     stateStub(env).fetch("https://state/memory").then((response) => response.json<MemoryItem[]>()),
-    stateStub(env).fetch("https://state/opportunities").then((response) => response.json<OpportunityRecord[]>())
+    stateStub(env).fetch("https://state/opportunities").then((response) => response.json<OpportunityRecord[]>()),
+    stateStub(env).fetch("https://state/persona").then((r) => (r.ok ? r.json<import("./types").PersonaSummary>() : undefined)).catch(() => undefined)
   ]);
   const opportunity = opportunities.find((item) => item.id === opportunityId);
   if (!opportunity) throw new Error("opportunity not found");
   const approvedMemory = selectApprovedMemory(memory, "career", `${opportunity.title} ${opportunity.description || ""}`);
   const response = await runAI(env, {
     mode: "career",
+    taskType: "drafting",
+    personaSummary,
     requestId: crypto.randomUUID(),
     instruction: `Create an application draft for the opportunity below. Return JSON only with keys subject, emailBody, coverLetter, recommendedCvChanges, factsUsed. Use only verified profile facts and approved memory. Do not claim experience not present. Do not send anything. Do not accept any terms. Keep email and cover letter professional and concise.`,
     context: `Profile:\n${JSON.stringify(profile)}\nApproved memory:\n${JSON.stringify(approvedMemory)}\nOpportunity:\n${JSON.stringify(opportunity)}`

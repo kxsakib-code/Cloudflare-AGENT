@@ -287,6 +287,38 @@ function workspaceHtml(): string {
         </div>
         <pre id="memory"></pre>
       </div>
+      <div class="card">
+        <h3>Short-term working memory &amp; evolving persona</h3>
+        <p class="card-desc">Shared recent turns across Telegram and Dashboard (up to 30 turns), plus direct inline editing and auto-evolution of your persona summary.</p>
+        <div class="row" style="margin-bottom:12px">
+          <button type="button" class="secondary" id="loadShortMemBtn">Load short-term memory</button>
+          <button type="button" class="secondary" id="clearShortMemBtn">Clear short-term</button>
+          <button type="button" class="secondary" id="loadPersonaBtn">Load learned persona</button>
+          <button type="button" class="secondary" id="evolvePersonaBtn">Reflect &amp; evolve persona</button>
+        </div>
+        <div class="field">
+          <label for="personaSummaryText">Persona summary</label>
+          <textarea class="prose" id="personaSummaryText" placeholder="Click Load learned persona, or write your core behavioral summary directly..."></textarea>
+        </div>
+        <div class="field">
+          <label for="personaStyle">Communication style</label>
+          <input id="personaStyle" placeholder="Concise, direct, technical, transparent on scope and pricing">
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="personaTraits">Strengths &amp; traits (one per line)</label>
+            <textarea class="prose" id="personaTraits" placeholder="Enterprise CCTV &amp; ELV architecture&#10;Cloudflare Workers automation"></textarea>
+          </div>
+          <div class="field">
+            <label for="personaBoundaries">Priorities &amp; boundaries (one per line)</label>
+            <textarea class="prose" id="personaBoundaries" placeholder="Respect 50,000 BDT minimum floor&#10;Require owner approval before commitments"></textarea>
+          </div>
+        </div>
+        <div class="row">
+          <button type="button" id="savePersonaBtn">Save persona</button>
+        </div>
+        <pre id="personaOut"></pre>
+      </div>
     </section>
 
     <section class="panel" id="tab-documents">
@@ -300,7 +332,11 @@ function workspaceHtml(): string {
           <div class="field">
             <label for="category">Category</label>
             <select id="category">
-              <option>resume</option><option>certificate</option><option>portfolio</option><option>other</option>
+              <option value="resume">resume (01 - Resumes &amp; CVs)</option>
+              <option value="certificate">certificate (02 - Credentials)</option>
+              <option value="portfolio">portfolio (03 - Case Studies)</option>
+              <option value="contract">contract (05 - Active Contracts)</option>
+              <option value="other">other (04 - Working &amp; Misc)</option>
             </select>
           </div>
           <div class="field">
@@ -311,6 +347,7 @@ function workspaceHtml(): string {
         <div class="row">
           <button type="button" id="uploadBtn">Upload to Google Drive</button>
           <button type="button" class="secondary" id="loadDocsBtn">List documents</button>
+          <button type="button" class="secondary" id="organizeDriveBtn">Organize Drive folders</button>
         </div>
         <div class="divider"></div>
         <div class="grid-2">
@@ -324,6 +361,19 @@ function workspaceHtml(): string {
           </div>
         </div>
         <pre id="docs"></pre>
+      </div>
+      <div class="card">
+        <h3>Vision &amp; screenshot analyzer</h3>
+        <p class="card-desc">Analyze screenshots of job posts, handwritten notes, or technical diagrams using a vision-capable model (max 4 MB PNG/JPEG/WebP).</p>
+        <div class="grid-2">
+          <div class="field"><label for="visionFile">Image / screenshot</label><input id="visionFile" type="file" accept="image/png,image/jpeg,image/webp"></div>
+          <div class="field"><label for="visionPrompt">Question / extraction focus</label><input id="visionPrompt" value="Extract title, client/company, requirements, budget/salary, and deadline accurately." placeholder="What should vision extract?"></div>
+        </div>
+        <div class="row">
+          <button type="button" id="analyzeVisionBtn">Analyze image</button>
+          <button type="button" class="secondary" id="visionToOppBtn">Send text to Opportunities</button>
+        </div>
+        <pre id="visionOut"></pre>
       </div>
     </section>
 
@@ -376,8 +426,10 @@ function workspaceHtml(): string {
           <button type="button" id="createAppBtn">Track opportunity</button>
           <button type="button" class="secondary" id="draftAppBtn">Draft email &amp; cover letter</button>
           <button type="button" class="secondary" id="exportAppBtn">Export draft DOCX</button>
+          <button type="button" class="secondary" id="exportAppPdfBtn">Export draft PDF</button>
           <button type="button" class="secondary" id="draftPropBtn">Draft proposal / SOW</button>
           <button type="button" class="secondary" id="exportPropBtn">Export proposal DOCX</button>
+          <button type="button" class="secondary" id="exportPropPdfBtn">Export proposal PDF</button>
           <button type="button" class="secondary" id="loadAppsBtn">Refresh</button>
         </div>
         <div class="divider"></div>
@@ -398,6 +450,7 @@ function workspaceHtml(): string {
         <div class="row">
           <button type="button" id="draftPortBtn">Draft case study</button>
           <button type="button" class="secondary" id="exportPortBtn">Export case study DOCX</button>
+          <button type="button" class="secondary" id="exportPortPdfBtn">Export case study PDF</button>
         </div>
         <pre id="portfolioDraft"></pre>
       </div>
@@ -432,6 +485,18 @@ function workspaceHtml(): string {
         <pre id="communications"></pre>
       </div>
       <div class="card">
+        <h3>Gmail inbox check</h3>
+        <p class="card-desc">Read recent messages or run two-way tracked-thread &amp; job-alert sync when GMAIL_ENABLED is turned on.</p>
+        <div class="grid-2">
+          <div class="field"><label for="gmailQuery">Search query</label><input id="gmailQuery" value="newer_than:7d" placeholder="newer_than:7d or subject:interview"></div>
+          <div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap">
+            <button type="button" class="secondary" id="loadInboxBtn">Check Gmail inbox</button>
+            <button type="button" id="syncInboxBtn">Sync replies &amp; alerts</button>
+          </div>
+        </div>
+        <pre id="inbox"></pre>
+      </div>
+      <div class="card">
         <h3>Negotiation policy check</h3>
         <div class="grid-3">
           <div class="field"><label for="topic">Topic</label><input id="topic" placeholder="salary, scope, timeline"></div>
@@ -454,8 +519,30 @@ function workspaceHtml(): string {
       </div>
       <div class="card">
         <h3>Provider &amp; budget diagnostics</h3>
-        <div class="row"><button type="button" class="secondary" id="loadDiagBtn">Refresh diagnostics</button></div>
+        <div class="row">
+          <button type="button" class="secondary" id="checkHealthBtn">Check system readiness</button>
+          <button type="button" class="secondary" id="loadDiagBtn">Refresh diagnostics</button>
+        </div>
         <pre id="diagnostics"></pre>
+      </div>
+      <div class="card">
+        <h3>Encrypted backup &amp; restore (AES-256-GCM)</h3>
+        <p class="card-desc">Export or restore your profile, memories, persona, opportunities, applications, drafts, and policies protected with a 12+ character passphrase.</p>
+        <div class="grid-2">
+          <div class="field">
+            <label for="backupPassphrase">Backup passphrase (12+ characters)</label>
+            <input id="backupPassphrase" type="password" minlength="12" autocomplete="off" placeholder="Enter strong passphrase">
+          </div>
+          <div class="field">
+            <label for="backupFile">Encrypted backup file (.json, for restore)</label>
+            <input id="backupFile" type="file" accept=".json,application/json">
+          </div>
+        </div>
+        <div class="row">
+          <button type="button" id="exportBackupBtn">Download encrypted backup</button>
+          <button type="button" class="secondary" id="restoreBackupBtn">Restore encrypted backup</button>
+        </div>
+        <pre id="backupOut"></pre>
       </div>
       <div class="card">
         <h3>Privacy-safe audit events</h3>
@@ -467,7 +554,7 @@ function workspaceHtml(): string {
         <h3>Data export &amp; deletion</h3>
         <p class="card-desc">Export your Durable Object state before making destructive changes. Google Drive document bytes are stored separately.</p>
         <div class="row">
-          <a class="btn-link" href="/api/data/export">Download data export</a>
+          <a class="btn-link" href="/api/data/export">Download plain JSON export</a>
           <button type="button" class="danger" id="deleteDataBtn">Delete all agent data &amp; documents</button>
         </div>
         <pre id="privacy"></pre>
@@ -533,6 +620,37 @@ $('loadMemoryBtn').addEventListener('click',async()=>{try{showOut('memory',await
 async function setMemoryApproval(approved){try{showOut('memory',await api('/api/memory',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:$('memoryId').value,approved})}));showOut('memory',await api('/api/memory'));toast(approved?'Memory approved':'Approval revoked')}catch(e){showOut('memory',e.message,true)}}
 $('approveMemBtn').addEventListener('click',()=>setMemoryApproval(true));
 $('revokeMemBtn').addEventListener('click',()=>setMemoryApproval(false));
+$('loadShortMemBtn').addEventListener('click',async()=>{try{showOut('personaOut',await api('/api/memory/short-term'))}catch(e){showOut('personaOut',e.message,true)}});
+$('clearShortMemBtn').addEventListener('click',async()=>{if(!confirm('Clear shared short-term conversation turns? Permanent memories and persona remain safe.'))return;try{showOut('personaOut',await api('/api/memory/short-term',{method:'DELETE'}));toast('Short-term memory cleared')}catch(e){showOut('personaOut',e.message,true)}});
+function populatePersonaForm(p){
+  if(!p||typeof p!=='object')return;
+  $('personaSummaryText').value=p.summary||'';
+  $('personaStyle').value=p.communicationStyle||'';
+  $('personaTraits').value=Array.isArray(p.strengthsAndTraits)?p.strengthsAndTraits.join('\\n'):'';
+  $('personaBoundaries').value=Array.isArray(p.prioritiesAndBoundaries)?p.prioritiesAndBoundaries.join('\\n'):'';
+}
+$('loadPersonaBtn').addEventListener('click',async()=>{try{const p=await api('/api/persona');populatePersonaForm(p);showOut('personaOut',p);toast('Persona loaded')}catch(e){showOut('personaOut',e.message,true)}});
+$('savePersonaBtn').addEventListener('click',async()=>{
+  const btn=$('savePersonaBtn');btn.disabled=true;btn.textContent='Saving...';
+  try{
+    const lines=id=>$(id).value.split(/\\r?\\n/).map(s=>s.trim()).filter(Boolean).slice(0,12);
+    const payload={
+      summary:$('personaSummaryText').value.trim(),
+      communicationStyle:$('personaStyle').value.trim(),
+      strengthsAndTraits:lines('personaTraits'),
+      prioritiesAndBoundaries:lines('personaBoundaries')
+    };
+    const saved=await api('/api/persona',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    populatePersonaForm(saved);showOut('personaOut',saved);toast('Persona saved (v'+saved.version+')');
+  }catch(e){showOut('personaOut',e.message,true);toast(e.message,true)}
+  finally{btn.disabled=false;btn.textContent='Save persona';}
+});
+$('evolvePersonaBtn').addEventListener('click',async()=>{
+  const btn=$('evolvePersonaBtn');btn.disabled=true;btn.textContent='Reflecting...';
+  try{const res=await api('/api/persona/consolidate',{method:'POST'});if(res&&res.persona)populatePersonaForm(res.persona);showOut('personaOut',res);toast('Persona reflection finished')}
+  catch(e){showOut('personaOut',e.message,true);toast(e.message,true)}
+  finally{btn.disabled=false;btn.textContent='Reflect & evolve persona';}
+});
 
 $('uploadBtn').addEventListener('click',async()=>{
   const btn=$('uploadBtn');btn.disabled=true;btn.textContent='Uploading...';
@@ -545,6 +663,12 @@ $('uploadBtn').addEventListener('click',async()=>{
   finally{btn.disabled=false;btn.textContent='Upload to Google Drive';}
 });
 $('loadDocsBtn').addEventListener('click',async()=>{try{showOut('docs',await api('/api/documents'))}catch(e){showOut('docs',e.message,true)}});
+$('organizeDriveBtn').addEventListener('click',async()=>{
+  const btn=$('organizeDriveBtn');btn.disabled=true;btn.textContent='Organizing...';
+  try{showOut('docs',await api('/api/documents/organize',{method:'POST'}));toast('Drive folders organized');}
+  catch(e){showOut('docs',e.message,true);toast(e.message,true);}
+  finally{btn.disabled=false;btn.textContent='Organize Drive folders';}
+});
 $('extractDocBtn').addEventListener('click',async()=>{
   try{
     const result=await api('/api/documents/'+encodeURIComponent($('documentId').value)+'/extract',{method:'POST'});
@@ -556,6 +680,24 @@ $('extractDocBtn').addEventListener('click',async()=>{
 $('deleteDocBtn').addEventListener('click',async()=>{
   if(!confirm('Permanently delete the selected private document from Google Drive?'))return;
   try{showOut('docs',await api('/api/documents/'+encodeURIComponent($('documentId').value),{method:'DELETE'}));toast('Document deleted')}catch(e){showOut('docs',e.message,true)}
+});
+let lastVisionText='';
+$('analyzeVisionBtn').addEventListener('click',async()=>{
+  const btn=$('analyzeVisionBtn');btn.disabled=true;btn.textContent='Analyzing...';
+  try{
+    const f=$('visionFile').files[0];if(!f)throw Error('Choose an image first');
+    const b=new FormData();b.append('file',f);b.append('prompt',$('visionPrompt').value||'');
+    const res=await api('/api/vision/analyze',{method:'POST',body:b});
+    lastVisionText=res.text||'';
+    showOut('visionOut',res);toast('Vision analysis complete');
+  }catch(e){showOut('visionOut',e.message,true);toast(e.message,true);}
+  finally{btn.disabled=false;btn.textContent='Analyze image';}
+});
+$('visionToOppBtn').addEventListener('click',()=>{
+  if(!lastVisionText){toast('Analyze an image first',true);return;}
+  $('manualDescription').value=lastVisionText;
+  switchTab('opportunities');
+  toast('Copied extracted text to Opportunity details');
 });
 
 $('addOppBtn').addEventListener('click',async()=>{
@@ -576,70 +718,138 @@ $('updateAppStageBtn').addEventListener('click',async()=>{try{await api('/api/ap
 $('draftPropBtn').addEventListener('click',async()=>{try{showOut('proposal',await api('/api/proposals/draft',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({opportunityId:$('opportunityId').value})}));toast('Proposal ready')}catch(e){showOut('proposal',e.message,true)}});
 $('draftPortBtn').addEventListener('click',async()=>{try{showOut('portfolioDraft',await api('/api/portfolio/draft',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectName:$('portfolioProject').value})}));toast('Case study ready')}catch(e){showOut('portfolioDraft',e.message,true)}});
 
-async function exportDocx(title,sections,filename){
-  const r=await fetch('/api/documents/export-docx',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,sections})});
-  if(!r.ok)throw Error('DOCX export failed: '+r.status);
+async function exportDocument(format,title,sections,filename){
+  const endpoint=format==='pdf'?'/api/documents/export-pdf':'/api/documents/export-docx';
+  const r=await fetch(endpoint,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,sections})});
+  if(!r.ok)throw Error(format.toUpperCase()+' export failed: '+r.status);
   const blob=await r.blob();
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click();URL.revokeObjectURL(a.href);
 }
-$('exportAppBtn').addEventListener('click',async()=>{
+function buildApplicationSections(draft){
+  return [
+    {heading:'Email subject',text:draft.subject},
+    {heading:'Application email',text:draft.emailBody},
+    {heading:'Cover letter',text:draft.coverLetter},
+    {heading:'Recommended CV changes',text:(draft.recommendedCvChanges||[]).map(x=>'• '+x).join('\\n')},
+    {heading:'Facts used - verify before sending',text:(draft.factsUsed||[]).map(x=>'• '+x).join('\\n')}
+  ];
+}
+function buildProposalSections(draft){
+  return [
+    {heading:'Executive summary',text:draft.executiveSummary},
+    {heading:'Scope',text:(draft.scope||[]).map(x=>'• '+x).join('\\n')},
+    {heading:'Deliverables',text:(draft.deliverables||[]).map(x=>'• '+x).join('\\n')},
+    {heading:'Milestones',text:(draft.milestones||[]).map(x=>x.name+' — '+x.duration+' — '+x.acceptance).join('\\n')},
+    {heading:'Assumptions',text:(draft.assumptions||[]).map(x=>'• '+x).join('\\n')},
+    {heading:'Exclusions',text:(draft.exclusions||[]).map(x=>'• '+x).join('\\n')},
+    {heading:'Pricing note',text:draft.pricingNote},
+    {heading:'Questions for client',text:(draft.clientQuestions||[]).map(x=>'• '+x).join('\\n')},
+    {heading:'Owner review warnings',text:(draft.reviewWarnings||[]).map(x=>'• '+x).join('\\n')}
+  ];
+}
+function buildPortfolioSections(draft){
+  return [
+    {heading:'Summary',text:draft.summary},
+    {heading:'Problem',text:draft.problem},
+    {heading:'Role',text:draft.role},
+    {heading:'Solution',text:(draft.solution||[]).map(x=>'• '+x).join('\\n')},
+    {heading:'Verified outcomes',text:(draft.verifiedOutcomes||[]).map(x=>'• '+x).join('\\n')},
+    {heading:'Technologies',text:(draft.technologies||[]).join(', ')},
+    {heading:'Unknowns to confirm',text:(draft.unknownsToConfirm||[]).map(x=>'• '+x).join('\\n')}
+  ];
+}
+async function handleAppExport(format){
   if(!confirm('Confirm you reviewed the email, cover letter, facts used, and recommended CV changes before using them?'))return;
   try{
     const draft=JSON.parse($('applications').textContent);
-    const sections=[
-      {heading:'Email subject',text:draft.subject},
-      {heading:'Application email',text:draft.emailBody},
-      {heading:'Cover letter',text:draft.coverLetter},
-      {heading:'Recommended CV changes',text:(draft.recommendedCvChanges||[]).map(x=>'• '+x).join('\\n')},
-      {heading:'Facts used - verify before sending',text:(draft.factsUsed||[]).map(x=>'• '+x).join('\\n')}
-    ];
-    await exportDocx('Application materials - owner review draft',sections,'personal-agent-application-materials-draft.docx');
-    toast('DOCX downloaded');
+    await exportDocument(format,'Application materials - owner review draft',buildApplicationSections(draft),'personal-agent-application-materials-draft.'+format);
+    toast(format.toUpperCase()+' downloaded');
   }catch(e){showOut('applications','Generate and review valid application materials first. '+e.message,true)}
-});
-$('exportPropBtn').addEventListener('click',async()=>{
+}
+async function handlePropExport(format){
   if(!confirm('Confirm that you reviewed this draft and will verify every claim, scope, price, date, and assumption before sharing it?'))return;
   try{
     const draft=JSON.parse($('proposal').textContent);
-    const sections=[
-      {heading:'Executive summary',text:draft.executiveSummary},
-      {heading:'Scope',text:(draft.scope||[]).map(x=>'• '+x).join('\\n')},
-      {heading:'Deliverables',text:(draft.deliverables||[]).map(x=>'• '+x).join('\\n')},
-      {heading:'Milestones',text:(draft.milestones||[]).map(x=>x.name+' — '+x.duration+' — '+x.acceptance).join('\\n')},
-      {heading:'Assumptions',text:(draft.assumptions||[]).map(x=>'• '+x).join('\\n')},
-      {heading:'Exclusions',text:(draft.exclusions||[]).map(x=>'• '+x).join('\\n')},
-      {heading:'Pricing note',text:draft.pricingNote},
-      {heading:'Questions for client',text:(draft.clientQuestions||[]).map(x=>'• '+x).join('\\n')},
-      {heading:'Owner review warnings',text:(draft.reviewWarnings||[]).map(x=>'• '+x).join('\\n')}
-    ];
-    await exportDocx(draft.title,sections,'personal-agent-proposal-draft.docx');
-    toast('Proposal DOCX downloaded');
+    await exportDocument(format,draft.title,buildProposalSections(draft),'personal-agent-proposal-draft.'+format);
+    toast('Proposal '+format.toUpperCase()+' downloaded');
   }catch(e){showOut('proposal','Generate and review a valid proposal first. '+e.message,true)}
-});
-$('exportPortBtn').addEventListener('click',async()=>{
+}
+async function handlePortExport(format){
   if(!confirm('Confirm you reviewed the case study and verified every factual claim before publication?'))return;
   try{
     const draft=JSON.parse($('portfolioDraft').textContent);
-    const sections=[
-      {heading:'Summary',text:draft.summary},
-      {heading:'Problem',text:draft.problem},
-      {heading:'Role',text:draft.role},
-      {heading:'Solution',text:(draft.solution||[]).map(x=>'• '+x).join('\\n')},
-      {heading:'Verified outcomes',text:(draft.verifiedOutcomes||[]).map(x=>'• '+x).join('\\n')},
-      {heading:'Technologies',text:(draft.technologies||[]).join(', ')},
-      {heading:'Unknowns to confirm',text:(draft.unknownsToConfirm||[]).map(x=>'• '+x).join('\\n')}
-    ];
-    await exportDocx(draft.projectName+' - Case Study',sections,'personal-agent-case-study-draft.docx');
-    toast('Case study DOCX downloaded');
+    await exportDocument(format,draft.projectName+' - Case Study',buildPortfolioSections(draft),'personal-agent-case-study-draft.'+format);
+    toast('Case study '+format.toUpperCase()+' downloaded');
   }catch(e){showOut('portfolioDraft','Generate and review a valid case study first. '+e.message,true)}
-});
+}
+$('exportAppBtn').addEventListener('click',()=>handleAppExport('docx'));
+$('exportAppPdfBtn').addEventListener('click',()=>handleAppExport('pdf'));
+$('exportPropBtn').addEventListener('click',()=>handlePropExport('docx'));
+$('exportPropPdfBtn').addEventListener('click',()=>handlePropExport('pdf'));
+$('exportPortBtn').addEventListener('click',()=>handlePortExport('docx'));
+$('exportPortPdfBtn').addEventListener('click',()=>handlePortExport('pdf'));
 
 $('saveCommBtn').addEventListener('click',async()=>{try{const attachmentDocumentIds=$('attachmentIds').value.split(',').map(x=>x.trim()).filter(Boolean);showOut('communications',await api('/api/communications',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({channel:$('channel').value,recipient:$('recipient').value,subject:$('subject').value,body:$('message').value,attachmentDocumentIds})}));toast('Draft saved')}catch(e){showOut('communications',e.message,true)}});
 $('loadCommBtn').addEventListener('click',async()=>{try{showOut('communications',await api('/api/communications'))}catch(e){showOut('communications',e.message,true)}});
 $('sendCommBtn').addEventListener('click',async()=>{if(!confirm('Send this saved draft now? This cannot be recalled.'))return;try{showOut('communications',await api('/api/communications/'+encodeURIComponent($('communicationId').value)+'/send',{method:'POST'}));toast('Message processed')}catch(e){showOut('communications',e.message,true)}});
+$('loadInboxBtn').addEventListener('click',async()=>{
+  const btn=$('loadInboxBtn');btn.disabled=true;btn.textContent='Checking...';
+  try{
+    const q=encodeURIComponent($('gmailQuery').value.trim()||'newer_than:7d');
+    showOut('inbox',await api('/api/gmail/messages?q='+q+'&max=10'));
+    toast('Gmail inbox loaded');
+  }catch(e){showOut('inbox',e.message,true);toast(e.message,true);}
+  finally{btn.disabled=false;btn.textContent='Check Gmail inbox';}
+});
+$('syncInboxBtn').addEventListener('click',async()=>{
+  const btn=$('syncInboxBtn');btn.disabled=true;btn.textContent='Syncing...';
+  try{
+    const res=await api('/api/gmail/sync',{method:'POST'});
+    showOut('inbox',res);
+    toast('Gmail sync finished: '+res.trackedReplies+' reply(ies), '+res.alertsIngested+' alert(s)');
+  }catch(e){showOut('inbox',e.message,true);toast(e.message,true);}
+  finally{btn.disabled=false;btn.textContent='Sync replies & alerts';}
+});
 $('evalNegBtn').addEventListener('click',async()=>{try{showOut('policy',await api('/api/negotiation/evaluate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic:$('topic').value,proposedValueBDT:Number($('value').value)||undefined,valueKind:$('valueKind').value||undefined,binding:$('binding').checked})}));toast('Policy evaluated')}catch(e){showOut('policy',e.message,true)}});
 
+$('checkHealthBtn').addEventListener('click',async()=>{
+  try{
+    const r=await fetch('/health',{credentials:'same-origin'});
+    const d=await r.json().catch(()=>({}));
+    showOut('diagnostics',d,!r.ok);
+    toast(r.ok?'System checks passed':'Check component flags below',!r.ok);
+  }catch(e){showOut('diagnostics',e.message,true);}
+});
 $('loadDiagBtn').addEventListener('click',async()=>{try{showOut('diagnostics',await api('/api/diagnostics'))}catch(e){showOut('diagnostics',e.message,true)}});
+$('exportBackupBtn').addEventListener('click',async()=>{
+  const btn=$('exportBackupBtn');btn.disabled=true;btn.textContent='Encrypting...';
+  try{
+    const passphrase=$('backupPassphrase').value;
+    if(!passphrase||passphrase.length<12)throw Error('Passphrase must be at least 12 characters');
+    const r=await fetch('/api/backup/export',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase})});
+    if(!r.ok){const d=await r.json().catch(()=>({}));throw Error(d.error||('Backup export failed ('+r.status+')'));}
+    const blob=await r.blob();
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='personal-agent-encrypted-backup.json';a.click();URL.revokeObjectURL(a.href);
+    showOut('backupOut','Encrypted backup downloaded. Keep your passphrase safe — it cannot be recovered.');
+    toast('Encrypted backup downloaded');
+  }catch(e){showOut('backupOut',e.message,true);toast(e.message,true);}
+  finally{btn.disabled=false;btn.textContent='Download encrypted backup';}
+});
+$('restoreBackupBtn').addEventListener('click',async()=>{
+  if(!confirm('Restore state from this encrypted backup? Current profile, memories, persona, opportunities, applications, drafts, and policy will be overwritten.'))return;
+  const btn=$('restoreBackupBtn');btn.disabled=true;btn.textContent='Restoring...';
+  try{
+    const f=$('backupFile').files[0];if(!f)throw Error('Choose an encrypted backup JSON file first');
+    const passphrase=$('backupPassphrase').value;
+    if(!passphrase||passphrase.length<12)throw Error('Enter the 12+ character passphrase used to encrypt this backup');
+    const envelope=JSON.parse(await f.text());
+    const res=await api('/api/backup/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({envelope,passphrase})});
+    showOut('backupOut',res);
+    $('backupPassphrase').value='';
+    toast('Backup restored cleanly');
+  }catch(e){showOut('backupOut',e.message,true);toast(e.message,true);}
+  finally{btn.disabled=false;btn.textContent='Restore encrypted backup';}
+});
 $('loadAuditBtn').addEventListener('click',async()=>{try{showOut('audit',await api('/api/audit'))}catch(e){showOut('audit',e.message,true)}});
 $('deleteDataBtn').addEventListener('click',async()=>{if(!confirm('Permanently delete all stored profile, memories, opportunities, applications, communication records, and uploaded documents? This cannot be undone.'))return;try{showOut('privacy',await api('/api/data',{method:'DELETE'}));toast('All data deleted')}catch(e){showOut('privacy',e.message,true)}});
 </script>

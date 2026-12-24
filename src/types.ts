@@ -150,7 +150,7 @@ export interface NegotiationPolicy {
 }
 
 export type CommunicationChannel = "telegram" | "whatsapp" | "email";
-export type CommunicationStatus = "draft" | "approved" | "sending" | "sent" | "failed";
+export type CommunicationStatus = "draft" | "approved" | "sending" | "sent" | "failed" | "rejected";
 
 export interface CommunicationRecord {
   id: string;
@@ -161,11 +161,19 @@ export interface CommunicationRecord {
   relatedOpportunityId?: string;
   relatedApplicationId?: string;
   attachmentDocumentIds?: string[];
+  externalMessageId?: string;
+  externalThreadId?: string;
+  inReplyToMessageId?: string;
   status: CommunicationStatus;
   createdAt: string;
   approvedAt?: string;
   sentAt?: string;
   error?: string;
+}
+
+export interface GmailWatcherState {
+  processedMessageIds: string[];
+  lastCheckedAt?: string;
 }
 
 export interface AgentRunRequest {
@@ -219,7 +227,27 @@ export interface Env {
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   GOOGLE_REFRESH_TOKEN?: string;
+  GMAIL_ENABLED?: string;
+  GMAIL_REFRESH_TOKEN?: string;
+  GMAIL_ALERT_QUERY?: string;
+  OPEN_JOB_APIS_ENABLED?: string;
+  COMPANION_MAX_SILENCE_HOURS?: string;
+  REASONING_PREFER_EXTERNAL?: string;
+  VISION_PROVIDER_ENABLED?: string;
+  VISION_PROVIDER_BASE_URL?: string;
+  VISION_PROVIDER_MODEL?: string;
+  VISION_PROVIDER_API_KEY?: string;
   ADMIN_TOKEN?: string;
+}
+
+export type DocumentCategory = "resume" | "certificate" | "portfolio" | "contract" | "other";
+
+export interface OpportunityFilterDecision {
+  accept: boolean;
+  reason?: "scam_spam" | "unpaid" | "expired" | "below_15_percent_floor";
+  detail?: string;
+  extractedMonthlyBDT?: number;
+  withinToleranceZone?: boolean;
 }
 
 export interface PrivateDocument {
@@ -228,17 +256,40 @@ export interface PrivateDocument {
   name: string;
   contentType: string;
   size: number;
-  category: "resume" | "certificate" | "portfolio" | "other";
+  category: DocumentCategory;
   createdAt: string;
   version?: number;
   previousVersionId?: string;
 }
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+  channel?: "telegram" | "dashboard" | "system";
+  mode?: AgentMode;
+  at?: string;
+}
+
+export interface PersonaSummary {
+  summary: string;
+  communicationStyle: string;
+  strengthsAndTraits: string[];
+  prioritiesAndBoundaries: string[];
+  turnCountAtLastUpdate: number;
+  version: number;
+  updatedAt: string;
+}
+
+export type AITaskType = "chat" | "analysis" | "drafting" | "reasoning" | "persona";
 
 export interface AIRequest {
   mode: AgentMode;
   instruction: string;
   context: string;
   requestId: string;
+  taskType?: AITaskType;
+  personaSummary?: PersonaSummary;
+  conversationHistory?: ChatTurn[];
 }
 
 export interface AIResponse {
@@ -282,4 +333,19 @@ export interface AgentJob {
   finishedAt?: string;
   leaseUntil?: number;
   lastError?: string;
+}
+
+export type CompanionStatus = "ok" | "warning" | "auth_expired" | "error";
+
+export interface CompanionHeartbeat {
+  runnerId: string;
+  status: CompanionStatus;
+  portals: string[];
+  discoveredCount: number;
+  savedCount: number;
+  discardedCount: number;
+  authHealthy: boolean;
+  note?: string;
+  reportedAt: string;
+  lastAlertedAt?: string;
 }

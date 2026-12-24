@@ -1,6 +1,6 @@
 import type { Env, PrivateDocument } from "./types";
 import { stateStub } from "./state";
-import { deleteDriveFile, getDriveFile, uploadDriveFile } from "./google-drive";
+import { CATEGORY_FOLDER_NAMES, deleteDriveFile, getDriveFile, moveDriveFileToCategory, uploadDriveFile } from "./google-drive";
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const ALLOWED_TYPES = new Set([
@@ -45,7 +45,7 @@ export async function uploadDocument(request: Request, env: Env): Promise<Privat
   if (file.name.length > 180) throw new Error("file name is too long");
 
   const category = String(form.get("category") || "other");
-  if (!["resume", "certificate", "portfolio", "other"].includes(category)) throw new Error("invalid document category");
+  if (!["resume", "certificate", "portfolio", "contract", "other"].includes(category)) throw new Error("invalid document category");
   if (!ALLOWED_TYPES.has(file.type)) throw new Error("only PDF, DOCX, and text files are supported");
 
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -89,4 +89,21 @@ export async function deleteDocument(id: string, env: Env): Promise<void> {
   await stateStub(env).fetch("https://state/documents", {
     method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id })
   });
+}
+
+export async function organizeDocumentsInDrive(env: Env): Promise<{
+  total: number;
+  moved: number;
+  alreadyOrganized: number;
+  folders: typeof CATEGORY_FOLDER_NAMES;
+}> {
+  const documents = await listDocuments(env);
+  let moved = 0;
+  let alreadyOrganized = 0;
+  for (const doc of documents) {
+    const res = await moveDriveFileToCategory(env, doc.key, doc.category);
+    if (res.moved) moved += 1;
+    else alreadyOrganized += 1;
+  }
+  return { total: documents.length, moved, alreadyOrganized, folders: CATEGORY_FOLDER_NAMES };
 }

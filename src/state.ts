@@ -1,4 +1,4 @@
-import type { Env, MemoryItem, PersonalProfile, PrivateDocument, OpportunityRecord, ApplicationRecord, CommunicationRecord, ServicePackage, NegotiationPolicy, AgentRunRecord, RetentionPolicy, AgentJob } from "./types";
+import type { Env, MemoryItem, PersonalProfile, PrivateDocument, OpportunityRecord, ApplicationRecord, CommunicationRecord, ServicePackage, NegotiationPolicy, AgentRunRecord, RetentionPolicy, AgentJob, ChatTurn, PersonaSummary, GmailWatcherState, CompanionHeartbeat } from "./types";
 import { scopeForCategory } from "./memory";
 import { incrementRateWindow, type RateWindow } from "./security";
 
@@ -17,8 +17,14 @@ const RUNS_KEY = "agentRuns";
 const AUDIT_KEY = "auditEvents";
 const RATE_LIMIT_KEY = "rateLimits";
 const TELEGRAM_UPDATES_KEY = "telegramUpdates";
+const SHORT_TERM_MEMORY_KEY = "shortTermMemory";
+const SHORT_TERM_COUNT_KEY = "shortTermTurnCount";
+const PERSONA_KEY = "personaSummary";
 const RETENTION_KEY = "retentionPolicy";
 const JOBS_KEY = "agentJobs";
+const DRIVE_FOLDERS_KEY = "driveFolderCache";
+const GMAIL_WATCHER_KEY = "gmailWatcherState";
+const COMPANION_HEARTBEATS_KEY = "companionHeartbeats";
 const MEMORY_CATEGORIES: MemoryItem["category"][] = ["identity", "professional_profile", "technical_skills", "certificates", "education", "work_history", "projects", "portfolio", "career_preferences", "salary_preferences", "communication_style", "negotiation_rules", "client_leads", "job_applications", "service_packages", "project_history"];
 const MEMORY_SCOPES = ["career", "clients", "services", "applications", "projects", "profile"] as const;
 
@@ -70,7 +76,8 @@ export class PersonalAgentState implements DurableObject {
       const body = (await request.json()) as Omit<MemoryItem, "id" | "createdAt" | "updatedAt">;
       const now = new Date().toISOString();
       if (!body || !MEMORY_CATEGORIES.includes(body.category) || typeof body.content !== "string" || !body.content.trim() || body.content.length > 5000 || (body.source !== undefined && (typeof body.source !== "string" || body.source.length > 200)) || (body.scope !== undefined && !MEMORY_SCOPES.includes(body.scope))) return Response.json({ error: "Invalid or oversized memory item" }, { status: 400 });
-      const item: MemoryItem = { ...body, scope: body.scope || scopeForCategory(body.category), approved: false, id: crypto.randomUUID(), createdAt: now, updatedAt: now };
+      const autoApprove = body.source === "telegram" && body.approved === true;
+      const item: MemoryItem = { ...body, scope: body.scope || scopeForCategory(body.category), approved: autoApprove, id: crypto.randomUUID(), createdAt: now, updatedAt: now };
       const memory = await this.getMemory();
       if (memory.length >= 500) return Response.json({ error: "Memory limit reached; review and remove outdated items first." }, { status: 409 });
       memory.push(item);
@@ -192,8 +199,13 @@ export class PersonalAgentState implements DurableObject {
       const communication = communications.find((item) => item.id === body.id);
       if (!communication) return Response.json({ error: "Communication not found" }, { status: 404 });
       if (body.status) communication.status = body.status;
+      if (typeof body.subject === "string" && communication.status === "draft") communication.subject = body.subject.trim().slice(0, 250);
+      if (typeof body.body === "string" && body.body.trim() && communication.status === "draft") communication.body = body.body.trim().slice(0, 4000);
       if (typeof body.approvedAt === "string") communication.approvedAt = body.approvedAt;
       if (typeof body.sentAt === "string") communication.sentAt = body.sentAt;
+      if (typeof body.externalMessageId === "string" && body.externalMessageId.trim()) communication.externalMessageId = body.externalMessageId.trim().slice(0, 200);
+      if (typeof body.externalThreadId === "string" && body.externalThreadId.trim()) communication.externalThreadId = body.externalThreadId.trim().slice(0, 200);
+      if (typeof body.inReplyToMessageId === "string" && body.inReplyToMessageId.trim() && communication.status === "draft") communication.inReplyToMessageId = body.inReplyToMessageId.trim().slice(0, 300);
       if (typeof body.error === "string") communication.error = body.error;
       await this.state.storage.put(COMMUNICATIONS_KEY, communications);
       return Response.json(communication);
@@ -260,7 +272,9 @@ export class PersonalAgentState implements DurableObject {
     }
     if (url.pathname === "/data/export" && request.method === "GET") {
       return Response.json({
-        profile: await this.getProfile(), memory: await this.getMemory(), documents: await this.getDocuments(),
+        profile: await this.getProfile(), memory: await this.getMemory(), personaSummary: await this.getPersona(),
+        shortTermMemory: await this.state.storage.get<ChatTurn[]>(SHORT_TERM_MEMORY_KEY) ?? [],
+        documents: await this.getDocuments(),
         opportunities: await this.getOpportunities(), applications: await this.getApplications(),
         communications: await this.getCommunications(), services: await this.getServices(), policy: await this.getPolicy(),
         auditEvents: await this.state.storage.get<AuditEvent[]>(AUDIT_KEY) ?? [],
@@ -348,6 +362,59 @@ export class PersonalAgentState implements DurableObject {
       });
       return Response.json({ ok: true });
     }
+    if ((url.pathname === "/memory/short-term" || url.pathname === "/telegram/history") && request.method === "GET") {
+      const history = await this.state.storage.get<ChatTurn[]>(SHORT_TERM_MEMORY_KEY) ?? [];
+      if (url.searchParams.get("meta") === "1") {
+        const totalTurns = await this.state.storage.get<number>(SHORT_TERM_COUNT_KEY) ?? history.length;
+        return Response.json({ turns: history, totalTurns });
+      }
+      return Response.json(history);
+    }
+    if ((url.pathname === "/memory/short-term" || url.pathname === "/telegram/history") && request.method === "POST") {
+      const body = await request.json() as { role?: string; content?: string; channel?: ChatTurn["channel"]; mode?: ChatTurn["mode"] };
+      if (!body || (body.role !== "user" && body.role !== "assistant") || typeof body.content !== "string" || !body.content.trim()) {
+        return Response.json({ error: "Invalid chat turn" }, { status: 400 });
+      }
+      const channel: ChatTurn["channel"] = body.channel === "telegram" || body.channel === "dashboard" || body.channel === "system" ? body.channel : "telegram";
+      const history = await this.state.storage.get<ChatTurn[]>(SHORT_TERM_MEMORY_KEY) ?? [];
+      history.push({
+        role: body.role,
+        content: body.content.trim().slice(0, 1200),
+        channel,
+        mode: body.mode,
+        at: new Date().toISOString()
+      });
+      const trimmed = history.slice(-30);
+      const totalTurns = (await this.state.storage.get<number>(SHORT_TERM_COUNT_KEY) ?? (history.length - 1)) + 1;
+      await this.state.storage.put(SHORT_TERM_MEMORY_KEY, trimmed);
+      await this.state.storage.put(SHORT_TERM_COUNT_KEY, totalTurns);
+      return Response.json({ turns: trimmed, totalTurns });
+    }
+    if ((url.pathname === "/memory/short-term" || url.pathname === "/telegram/history") && request.method === "DELETE") {
+      await this.state.storage.delete(SHORT_TERM_MEMORY_KEY);
+      return Response.json({ ok: true, cleared: true });
+    }
+    if (url.pathname === "/persona" && request.method === "GET") {
+      return Response.json(await this.getPersona());
+    }
+    if (url.pathname === "/persona" && request.method === "PUT") {
+      const raw = await request.json() as Partial<PersonaSummary>;
+      if (!raw || typeof raw !== "object" || typeof raw.summary !== "string" || !raw.summary.trim() || raw.summary.length > 3000) {
+        return Response.json({ error: "Invalid persona summary" }, { status: 400 });
+      }
+      const current = await this.getPersona();
+      const updated: PersonaSummary = {
+        summary: raw.summary.trim().slice(0, 3000),
+        communicationStyle: typeof raw.communicationStyle === "string" ? raw.communicationStyle.trim().slice(0, 500) : current.communicationStyle,
+        strengthsAndTraits: Array.isArray(raw.strengthsAndTraits) ? raw.strengthsAndTraits.filter((x): x is string => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim().slice(0, 200)).slice(0, 12) : current.strengthsAndTraits,
+        prioritiesAndBoundaries: Array.isArray(raw.prioritiesAndBoundaries) ? raw.prioritiesAndBoundaries.filter((x): x is string => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim().slice(0, 200)).slice(0, 12) : current.prioritiesAndBoundaries,
+        turnCountAtLastUpdate: typeof raw.turnCountAtLastUpdate === "number" && Number.isFinite(raw.turnCountAtLastUpdate) ? raw.turnCountAtLastUpdate : current.turnCountAtLastUpdate,
+        version: current.version + 1,
+        updatedAt: new Date().toISOString()
+      };
+      await this.state.storage.put(PERSONA_KEY, updated);
+      return Response.json(updated);
+    }
     if (url.pathname === "/retention" && request.method === "GET") return Response.json(await this.getRetention());
     if (url.pathname === "/retention" && request.method === "PUT") {
       const policy = await request.json() as RetentionPolicy;
@@ -364,7 +431,7 @@ export class PersonalAgentState implements DurableObject {
       const events = await this.state.storage.get<AuditEvent[]>(AUDIT_KEY) ?? [];
       const keptEvents = events.filter((event) => Date.parse(event.at) >= now - policy.auditRetentionDays * 24 * 60 * 60 * 1000).slice(0, 500);
       const communications = await this.getCommunications();
-      const keptCommunications = communications.filter((item) => !["sent", "failed"].includes(item.status) || Date.parse(item.createdAt) >= now - policy.communicationRetentionDays * 24 * 60 * 60 * 1000);
+      const keptCommunications = communications.filter((item) => !["sent", "failed", "rejected"].includes(item.status) || Date.parse(item.createdAt) >= now - policy.communicationRetentionDays * 24 * 60 * 60 * 1000);
       await this.state.storage.put(RUNS_KEY, keptRuns);
       await this.state.storage.put(AUDIT_KEY, keptEvents);
       await this.state.storage.put(COMMUNICATIONS_KEY, keptCommunications);
@@ -452,7 +519,7 @@ export class PersonalAgentState implements DurableObject {
       const body = await request.json() as { confirm?: string; data?: Record<string, unknown> };
       if (!body || body.confirm !== "RESTORE" || !body.data || typeof body.data !== "object" || Array.isArray(body.data)) return Response.json({ error: "Restore requires confirm RESTORE and a data object" }, { status: 400 });
       const restoreData = body.data;
-      const keys: Record<string, string> = { profile: PROFILE_KEY, memory: MEMORY_KEY, opportunities: OPPORTUNITIES_KEY, applications: APPLICATIONS_KEY, communications: COMMUNICATIONS_KEY, services: SERVICES_KEY, policy: POLICY_KEY, retentionPolicy: RETENTION_KEY };
+      const keys: Record<string, string> = { profile: PROFILE_KEY, memory: MEMORY_KEY, personaSummary: PERSONA_KEY, opportunities: OPPORTUNITIES_KEY, applications: APPLICATIONS_KEY, communications: COMMUNICATIONS_KEY, services: SERVICES_KEY, policy: POLICY_KEY, retentionPolicy: RETENTION_KEY };
       const arrayLimits: Record<string, number> = { memory: 500, opportunities: 500, applications: 500, communications: 500, services: 100 };
       const data: Record<string, unknown> = {};
       for (const [key, storageKey] of Object.entries(keys)) {
@@ -469,6 +536,95 @@ export class PersonalAgentState implements DurableObject {
         for (const [storageKey, value] of Object.entries(data)) await transaction.put(storageKey, value);
       });
       return Response.json({ restored });
+    }
+    if (url.pathname === "/drive-folders" && request.method === "GET") {
+      return Response.json(await this.state.storage.get<Record<string, string>>(DRIVE_FOLDERS_KEY) ?? {});
+    }
+    if (url.pathname === "/drive-folders" && request.method === "PUT") {
+      const body = await request.json() as { cacheKey?: unknown; folderId?: unknown };
+      if (!body || typeof body.cacheKey !== "string" || !body.cacheKey.trim() || body.cacheKey.length > 160 || typeof body.folderId !== "string" || !/^[A-Za-z0-9_-]{10,120}$/.test(body.folderId)) {
+        return Response.json({ error: "Invalid Drive folder cache entry" }, { status: 400 });
+      }
+      const cache = await this.state.storage.get<Record<string, string>>(DRIVE_FOLDERS_KEY) ?? {};
+      cache[body.cacheKey] = body.folderId;
+      const entries = Object.entries(cache).slice(-100);
+      await this.state.storage.put(DRIVE_FOLDERS_KEY, Object.fromEntries(entries));
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === "/drive-folders" && request.method === "DELETE") {
+      const body = await request.json().catch(() => ({})) as { cacheKey?: unknown; prefix?: unknown };
+      const cache = await this.state.storage.get<Record<string, string>>(DRIVE_FOLDERS_KEY) ?? {};
+      if (typeof body.cacheKey === "string" && body.cacheKey) {
+        delete cache[body.cacheKey];
+        await this.state.storage.put(DRIVE_FOLDERS_KEY, cache);
+      } else if (typeof body.prefix === "string" && body.prefix) {
+        const next = Object.fromEntries(Object.entries(cache).filter(([key]) => !key.startsWith(body.prefix as string)));
+        await this.state.storage.put(DRIVE_FOLDERS_KEY, next);
+      } else {
+        await this.state.storage.delete(DRIVE_FOLDERS_KEY);
+      }
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === "/gmail/watcher" && request.method === "GET") {
+      return Response.json((await this.state.storage.get<GmailWatcherState>(GMAIL_WATCHER_KEY)) ?? { processedMessageIds: [] });
+    }
+    if (url.pathname === "/gmail/watcher" && request.method === "PUT") {
+      const body = await request.json() as Partial<GmailWatcherState>;
+      const processedMessageIds = Array.isArray(body?.processedMessageIds)
+        ? [...new Set(body.processedMessageIds.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(id)))].slice(-500)
+        : [];
+      const next: GmailWatcherState = {
+        processedMessageIds,
+        lastCheckedAt: typeof body?.lastCheckedAt === "string" ? body.lastCheckedAt : new Date().toISOString()
+      };
+      await this.state.storage.put(GMAIL_WATCHER_KEY, next);
+      return Response.json(next);
+    }
+    if (url.pathname === "/companion/heartbeat" && request.method === "GET") {
+      const runners = await this.state.storage.get<Record<string, CompanionHeartbeat>>(COMPANION_HEARTBEATS_KEY) ?? {};
+      return Response.json({ runners: Object.values(runners).sort((a, b) => Date.parse(b.reportedAt) - Date.parse(a.reportedAt)) });
+    }
+    if (url.pathname === "/companion/heartbeat" && request.method === "POST") {
+      const raw = await request.json() as Partial<CompanionHeartbeat>;
+      const runnerId = typeof raw?.runnerId === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(raw.runnerId.trim()) ? raw.runnerId.trim() : "";
+      if (!runnerId) return Response.json({ error: "Invalid companion runnerId" }, { status: 400 });
+      const status = ["ok", "warning", "auth_expired", "error"].includes(String(raw?.status)) ? raw.status as CompanionHeartbeat["status"] : "ok";
+      const portals = Array.isArray(raw?.portals)
+        ? raw.portals.filter((p): p is string => typeof p === "string" && Boolean(p.trim())).map((p) => p.trim().slice(0, 60)).slice(0, 20)
+        : [];
+      const toCount = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.min(10000, Math.floor(v)) : 0;
+      const authHealthy = typeof raw?.authHealthy === "boolean" ? raw.authHealthy : status !== "auth_expired";
+      const note = typeof raw?.note === "string" && raw.note.trim() ? raw.note.trim().slice(0, 500) : undefined;
+      const map = await this.state.storage.get<Record<string, CompanionHeartbeat>>(COMPANION_HEARTBEATS_KEY) ?? {};
+      const prior = map[runnerId];
+      const record: CompanionHeartbeat = {
+        runnerId,
+        status,
+        portals,
+        discoveredCount: toCount(raw?.discoveredCount),
+        savedCount: toCount(raw?.savedCount),
+        discardedCount: toCount(raw?.discardedCount),
+        authHealthy,
+        note,
+        reportedAt: new Date().toISOString(),
+        lastAlertedAt: status === "ok" && authHealthy ? undefined : prior?.lastAlertedAt
+      };
+      map[runnerId] = record;
+      const trimmed = Object.fromEntries(
+        Object.entries(map).sort((a, b) => Date.parse(b[1].reportedAt) - Date.parse(a[1].reportedAt)).slice(0, 20)
+      );
+      await this.state.storage.put(COMPANION_HEARTBEATS_KEY, trimmed);
+      return Response.json(record, { status: 201 });
+    }
+    if (url.pathname === "/companion/alerted" && request.method === "POST") {
+      const body = await request.json() as { runnerId?: string; alertedAt?: string };
+      if (!body || typeof body.runnerId !== "string" || !body.runnerId.trim()) return Response.json({ error: "Invalid runnerId" }, { status: 400 });
+      const map = await this.state.storage.get<Record<string, CompanionHeartbeat>>(COMPANION_HEARTBEATS_KEY) ?? {};
+      const target = map[body.runnerId.trim()];
+      if (!target) return Response.json({ error: "Runner not found" }, { status: 404 });
+      target.lastAlertedAt = typeof body.alertedAt === "string" && Number.isFinite(Date.parse(body.alertedAt)) ? body.alertedAt : new Date().toISOString();
+      await this.state.storage.put(COMPANION_HEARTBEATS_KEY, map);
+      return Response.json(target);
     }
     if (url.pathname === "/runs" && request.method === "GET") return Response.json(await this.getRuns());
     if (url.pathname === "/runs" && request.method === "POST") {
@@ -572,6 +728,18 @@ export class PersonalAgentState implements DurableObject {
 
   private async getJobs(): Promise<AgentJob[]> {
     return (await this.state.storage.get<AgentJob[]>(JOBS_KEY)) ?? [];
+  }
+
+  private async getPersona(): Promise<PersonaSummary> {
+    return (await this.state.storage.get<PersonaSummary>(PERSONA_KEY)) ?? {
+      summary: "",
+      communicationStyle: "",
+      strengthsAndTraits: [],
+      prioritiesAndBoundaries: [],
+      turnCountAtLastUpdate: 0,
+      version: 0,
+      updatedAt: ""
+    };
   }
 }
 

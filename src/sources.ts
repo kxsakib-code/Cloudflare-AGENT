@@ -1,5 +1,5 @@
 import type { Env, OpportunityRecord } from "./types";
-import { listOpportunities, normalizeOpportunityUrl, saveOpportunity } from "./opportunities";
+import { listOpportunities, normalizeOpportunityUrl, PreFilterRejectedError, saveOpportunity } from "./opportunities";
 
 function decode(value: string): string {
   return value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim();
@@ -102,12 +102,152 @@ export async function discoverConfiguredFeeds(env: Env): Promise<OpportunityReco
       for (const item of items) {
         const normalized = normalizeOpportunityUrl(item.url);
         if (normalized && known.has(normalized)) continue;
-        const saved = await saveOpportunity(env, item);
-        if (normalized) known.add(normalized);
-        discovered.push(saved);
+        try {
+          const saved = await saveOpportunity(env, item);
+          if (normalized) known.add(normalized);
+          discovered.push(saved);
+        } catch (error) {
+          if (error instanceof PreFilterRejectedError) continue;
+          throw error;
+        }
       }
     } catch (error) {
       console.error(JSON.stringify({ event: "job_feed_failed", url: url.hostname, error: "feed_fetch_failed" }));
+    }
+  }
+  return discovered;
+}
+
+function stripHtml(value: unknown, maxLength = 2500): string {
+  if (typeof value !== "string") return "";
+  return value.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLength);
+}
+
+function cleanString(value: unknown, maxLength = 300): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLength) : undefined;
+}
+
+export function parseRemoteOkJobs(data: unknown): OpportunityRecord[] {
+  if (!Array.isArray(data)) return [];
+  const discoveredAt = new Date().toISOString();
+  return data
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && typeof (entry as Record<string, unknown>).position === "string"))
+    .slice(0, 20)
+    .map((entry, index) => {
+      const title = cleanString(entry.position, 200) || "Untitled remote role";
+      const description = stripHtml(entry.description);
+      const min = typeof entry.salary_min === "number" && entry.salary_min > 0 ? entry.salary_min : undefined;
+      const max = typeof entry.salary_max === "number" && entry.salary_max > 0 ? entry.salary_max : undefined;
+      const salaryText = min && max ? `$${min}-$${max}/yr` : min ? `From $${min}/yr` : max ? `Up to $${max}/yr` : undefined;
+      return {
+        id: `remoteok:${cleanString(String(entry.id || index), 60) || index}`,
+        title,
+        organization: cleanString(entry.company, 150),
+        location: cleanString(entry.location, 150) || "Remote",
+        url: cleanString(entry.url, 500) || cleanString(entry.apply_url, 500),
+        source: "remoteok",
+        salaryText,
+        remote: true,
+        kind: "employment" as const,
+        description,
+        score: 0,
+        status: "new" as const,
+        discoveredAt
+      };
+    });
+}
+
+export function parseRemotiveJobs(data: unknown): OpportunityRecord[] {
+  const jobs = data && typeof data === "object" ? (data as Record<string, unknown>).jobs : undefined;
+  if (!Array.isArray(jobs)) return [];
+  const discoveredAt = new Date().toISOString();
+  return jobs
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && typeof (entry as Record<string, unknown>).title === "string"))
+    .slice(0, 20)
+    .map((entry, index) => {
+      const title = cleanString(entry.title, 200) || "Untitled remote role";
+      const jobType = cleanString(entry.job_type, 40) || "";
+      return {
+        id: `remotive:${cleanString(String(entry.id || index), 60) || index}`,
+        title,
+        organization: cleanString(entry.company_name, 150),
+        location: cleanString(entry.candidate_required_location, 150) || "Remote",
+        url: cleanString(entry.url, 500),
+        source: "remotive",
+        salaryText: cleanString(entry.salary, 100),
+        remote: true,
+        kind: /contract|freelance/i.test(jobType) ? "contract" as const : "employment" as const,
+        description: stripHtml(entry.description),
+        score: 0,
+        status: "new" as const,
+        discoveredAt
+      };
+    });
+}
+
+export function parseArbeitnowJobs(data: unknown): OpportunityRecord[] {
+  const jobs = data && typeof data === "object" ? (data as Record<string, unknown>).data : undefined;
+  if (!Array.isArray(jobs)) return [];
+  const discoveredAt = new Date().toISOString();
+  return jobs
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && typeof (entry as Record<string, unknown>).title === "string"))
+    .slice(0, 20)
+    .map((entry, index) => {
+      const title = cleanString(entry.title, 200) || "Untitled role";
+      const location = cleanString(entry.location, 150);
+      const description = stripHtml(entry.description);
+      return {
+        id: `arbeitnow:${cleanString(entry.slug, 80) || index}`,
+        title,
+        organization: cleanString(entry.company_name, 150),
+        location,
+        url: cleanString(entry.url, 500),
+        source: "arbeitnow",
+        remote: Boolean(entry.remote) || /remote/i.test(`${title} ${location || ""}`),
+        kind: "employment" as const,
+        description,
+        score: 0,
+        status: "new" as const,
+        discoveredAt
+      };
+    });
+}
+
+const OPEN_JOB_API_SOURCES: Array<{ name: string; url: string; parse: (data: unknown) => OpportunityRecord[] }> = [
+  { name: "remoteok", url: "https://remoteok.com/api", parse: parseRemoteOkJobs },
+  { name: "remotive", url: "https://remotive.com/api/remote-jobs?limit=20", parse: parseRemotiveJobs },
+  { name: "arbeitnow", url: "https://www.arbeitnow.com/api/job-board-api", parse: parseArbeitnowJobs }
+];
+
+export async function discoverOpenJobApis(env: Env): Promise<OpportunityRecord[]> {
+  if ((env.OPEN_JOB_APIS_ENABLED || "").toLowerCase() !== "true") return [];
+  const discovered: OpportunityRecord[] = [];
+  const known = new Set((await listOpportunities(env)).map((item) => item.normalizedUrl).filter((value): value is string => Boolean(value)));
+  for (const source of OPEN_JOB_API_SOURCES) {
+    try {
+      const response = await fetch(source.url, {
+        signal: AbortSignal.timeout(8000),
+        headers: { Accept: "application/json", "User-Agent": "cloudflare-personal-agent/1.0" }
+      });
+      if (!response.ok) continue;
+      const text = await readFeed(response, 1024 * 1024);
+      const items = source.parse(JSON.parse(text));
+      for (const item of items) {
+        const normalized = normalizeOpportunityUrl(item.url);
+        if (normalized && known.has(normalized)) continue;
+        try {
+          const saved = await saveOpportunity(env, item);
+          if (normalized) known.add(normalized);
+          discovered.push(saved);
+        } catch (error) {
+          if (error instanceof PreFilterRejectedError) continue;
+          throw error;
+        }
+      }
+    } catch {
+      console.error(JSON.stringify({ event: "open_job_api_failed", source: source.name }));
     }
   }
   return discovered;
