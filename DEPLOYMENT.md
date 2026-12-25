@@ -144,9 +144,9 @@ flowchart TB
 | `GOOGLE_DRIVE_FOLDER_ID` | `""` | Optional explicit Drive parent folder ID (leave blank to auto-create `Personal Agent/`). |
 | `COMPANION_MAX_SILENCE_HOURS` | `"24"` | Dead-Man's Switch alert threshold if Agent 2 laptop companion stops reporting. |
 | `REASONING_PREFER_EXTERNAL` | `"false"` | When `"true"`, prefers configured external AI slot A/B (e.g. Gemini) over Workers AI 70B for heavy reasoning. |
-| `FREE_FALLBACK_A_ENABLED` | `"false"` | Enables OpenAI-compatible slot A (e.g. `https://generativelanguage.googleapis.com/v1beta/openai` + `gemini-2.5-flash`). |
+| `FREE_FALLBACK_A_ENABLED` | `"true"` | Enables OpenAI-compatible slot A (pre-set to `https://generativelanguage.googleapis.com/v1beta/openai` + `gemini-2.5-flash`; activates once `FREE_FALLBACK_A_API_KEY` secret is added). |
 | `FREE_FALLBACK_B_ENABLED` | `"false"` | Enables secondary OpenAI-compatible fallback slot B. |
-| `VISION_PROVIDER_ENABLED` | `"false"` | Enables external multimodal OCR/image endpoint when Workers AI vision isn't used. |
+| `VISION_PROVIDER_ENABLED` | `"true"` | Pre-set to Gemini (`gemini-2.5-flash`); optional separate `VISION_PROVIDER_API_KEY` secret (otherwise `FREE_FALLBACK_A_API_KEY` handles all images, audio, video, and scanned PDFs automatically). |
 | `PAID_FAILOVER_ENABLED` | `"false"` | Keep `"false"` unless intentionally budgeting paid API calls. |
 | `DEFAULT_TIMEZONE` | `"Asia/Dhaka"` | Local date interpretation. |
 | `MIN_MONTHLY_SALARY_BDT` / `MAX_MONTHLY_SALARY_BDT` / `MIN_PROJECT_VALUE_BDT` | `"50000"` / `"150000"` / `"50000"` | Reference BDT floor/target defaults (runtime values live in Profile & Policy state). |

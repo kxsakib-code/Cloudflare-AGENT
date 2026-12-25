@@ -16,7 +16,7 @@
   "vars": {
     "AGENT_ENABLED": "false",
     "PAID_FAILOVER_ENABLED": "false",
-    "FREE_FALLBACK_A_ENABLED": "false",
+    "FREE_FALLBACK_A_ENABLED": "true",
     "FREE_FALLBACK_B_ENABLED": "false",
     "CLOUDFLARE_DAILY_NEURON_LIMIT": "10000",
     "CLOUDFLARE_SWITCH_THRESHOLD": "8000",
@@ -24,8 +24,8 @@
     "AI_MAX_OUTPUT_TOKENS": "800",
     "AI_REQUEST_TIMEOUT_MS": "12000",
     "FREE_FALLBACK_A_DAILY_REQUEST_LIMIT": "10",
-    "FREE_FALLBACK_A_BASE_URL": "",
-    "FREE_FALLBACK_A_MODEL": "",
+    "FREE_FALLBACK_A_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "FREE_FALLBACK_A_MODEL": "gemini-2.5-flash",
     "FREE_FALLBACK_B_DAILY_REQUEST_LIMIT": "10",
     "FREE_FALLBACK_B_BASE_URL": "",
     "FREE_FALLBACK_B_MODEL": "",
@@ -47,9 +47,9 @@
     "GMAIL_ENABLED": "false",
     "COMPANION_MAX_SILENCE_HOURS": "24",
     "REASONING_PREFER_EXTERNAL": "false",
-    "VISION_PROVIDER_ENABLED": "false",
-    "VISION_PROVIDER_BASE_URL": "",
-    "VISION_PROVIDER_MODEL": "",
+    "VISION_PROVIDER_ENABLED": "true",
+    "VISION_PROVIDER_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "VISION_PROVIDER_MODEL": "gemini-2.5-flash",
     "GOOGLE_DRIVE_FOLDER_ID": ""
   }
 }
