@@ -1,36 +1,53 @@
-PAID_PROVIDER_API_KEY=""
-PAID_FAILOVER_ENABLED="false"
-PAID_PROVIDER_BASE_URL="https://provider.example/v1"
-PAID_PROVIDER_MODEL="your-paid-model"
-FREE_FALLBACK_A_API_KEY=""
-FREE_FALLBACK_A_ENABLED="false"
-FREE_FALLBACK_A_BASE_URL="https://provider.example/v1"
-FREE_FALLBACK_A_MODEL="your-free-compatible-model"
-FREE_FALLBACK_A_DAILY_REQUEST_LIMIT="10"
-FREE_FALLBACK_B_API_KEY=""
-FREE_FALLBACK_B_ENABLED="false"
-FREE_FALLBACK_B_BASE_URL="https://provider.example/v1"
-FREE_FALLBACK_B_MODEL="your-free-compatible-model"
-FREE_FALLBACK_B_DAILY_REQUEST_LIMIT="10"
-PAID_PROVIDER_DAILY_REQUEST_LIMIT="20"
-TELEGRAM_BOT_TOKEN=""
-TELEGRAM_CHAT_ID=""
-TELEGRAM_WEBHOOK_SECRET=""
-RESEND_API_KEY=""
-EMAIL_FROM=""
-WHATSAPP_ACCESS_TOKEN=""
-WHATSAPP_PHONE_NUMBER_ID=""
-WHATSAPP_RECIPIENT_PHONE=""
+ADMIN_TOKEN="change-this-for-local-development"
+
+# Google Drive (required for document uploads) & Gmail (optional inbox sync/send)
 GOOGLE_CLIENT_ID=""
 GOOGLE_CLIENT_SECRET=""
 GOOGLE_REFRESH_TOKEN=""
 GOOGLE_DRIVE_FOLDER_ID=""
 GMAIL_ENABLED="false"
 GMAIL_REFRESH_TOKEN=""
+GMAIL_ALERT_QUERY=""
+
+# Telegram Owner Bot (recommended)
+TELEGRAM_BOT_TOKEN=""
+TELEGRAM_CHAT_ID=""
+TELEGRAM_WEBHOOK_SECRET=""
+
+# Optional Open Job APIs & Companion Settings
 OPEN_JOB_APIS_ENABLED="false"
+COMPANION_MAX_SILENCE_HOURS="24"
+
+# Optional Free External AI & Vision (e.g. Google AI Studio Gemini OpenAI-compatible)
+FREE_FALLBACK_A_ENABLED="false"
+FREE_FALLBACK_A_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai"
+FREE_FALLBACK_A_MODEL="gemini-2.5-flash"
+FREE_FALLBACK_A_API_KEY=""
+FREE_FALLBACK_A_DAILY_REQUEST_LIMIT="10"
 REASONING_PREFER_EXTERNAL="false"
+
+FREE_FALLBACK_B_ENABLED="false"
+FREE_FALLBACK_B_BASE_URL="https://provider.example/v1"
+FREE_FALLBACK_B_MODEL="your-free-compatible-model"
+FREE_FALLBACK_B_API_KEY=""
+FREE_FALLBACK_B_DAILY_REQUEST_LIMIT="10"
+
 VISION_PROVIDER_ENABLED="false"
 VISION_PROVIDER_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai"
 VISION_PROVIDER_MODEL="gemini-2.5-flash"
 VISION_PROVIDER_API_KEY=""
-ADMIN_TOKEN="change-this-for-local-development"
+
+# Optional Resend Outbound Email Fallback (if not using Gmail)
+RESEND_API_KEY=""
+EMAIL_FROM=""
+
+# Optional Paid AI Failover (keep disabled unless intentionally budgeted)
+PAID_FAILOVER_ENABLED="false"
+PAID_PROVIDER_BASE_URL="https://provider.example/v1"
+PAID_PROVIDER_MODEL="your-paid-model"
+PAID_PROVIDER_API_KEY=""
+PAID_PROVIDER_DAILY_REQUEST_LIMIT="20"
+
+# Deferred to next version (WhatsApp client channel is not active in v1)
+# WHATSAPP_ACCESS_TOKEN=""
+# WHATSAPP_PHONE_NUMBER_ID=""

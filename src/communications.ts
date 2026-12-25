@@ -50,6 +50,8 @@ export async function approveAndSend(env: Env, id: string): Promise<Communicatio
   const record = records.find((item) => item.id === id);
   if (!record) throw new Error("communication not found");
   if (record.status !== "draft" && record.status !== "approved") throw new Error("communication is not in a sendable state");
+  const readiness = isChannelReadyForSend(env, record.channel);
+  if (!readiness.ready) throw new Error(readiness.reason || "Channel is not ready for sending");
   const approvedAt = record.approvedAt || new Date().toISOString();
   const locked = await stateStub(env).fetch("https://state/communications/claim", {
     method: "POST", headers: { "Content-Type": "application/json" },

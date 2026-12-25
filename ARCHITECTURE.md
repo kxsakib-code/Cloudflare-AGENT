@@ -93,7 +93,7 @@ flowchart TB
 
 ## 3. Google Drive Organized Storage Taxonomy
 
-Uploaded documents (`PDF`, `DOCX`, `TXT`, up to 10 MB) are stored privately via **Google Drive API v3** (`src/google-drive.ts`) using `drive.file` scope. Storage is automatically structured under `Personal Agent/` (or configured `GOOGLE_DRIVE_FOLDER_ID`):
+Uploaded documents and Telegram attachments (`PDF`, `DOCX`, `TXT`, `CSV`, `MD`, `JSON`, `PNG`, `JPEG`, `WebP`, `MP4`, `MOV`, `WebM`, `OGG`, `MP3`, `M4A`, `WAV`, up to 10 MB) are validated via magic-byte / UTF-8 checks and stored privately via **Google Drive API v3** (`src/google-drive.ts`) using `drive.file` scope. Storage is automatically structured under `Personal Agent/` (or configured `GOOGLE_DRIVE_FOLDER_ID`):
 
 - `01 - Resumes & CVs/` (`category: "resume"`)
 - `02 - Certificates & Credentials/` (`category: "certificate"`)
@@ -105,15 +105,15 @@ Resolved root and category folder IDs are persisted in Durable Object state (`/d
 
 ---
 
-## 4. Task-Based AI & Vision Routing
+## 4. Task-Based AI & Multimodal Routing
 
 - **Fast Chat & Triage (`chat`, `analysis`):** Workers AI `@cf/meta/llama-3.1-8b-instruct-fast` -> enabled external free fallback A/B -> paid fallback (if enabled & budgeted).
 - **Heavy Reasoning (`reasoning`, `drafting`, `persona`, `outsourcing` mode):**
   - Default: Workers AI `@cf/meta/llama-3.3-70b-instruct-fp8-fast` -> `8b-fast` -> fallback A/B -> paid.
   - When `REASONING_PREFER_EXTERNAL="true"`: configured external free models (`fallback-a`, `fallback-b`) first -> Workers AI `70b` -> `8b` -> paid.
-- **Vision & Screenshots (`src/vision.ts`, `POST /api/vision/analyze`):**
-  - Validates PNG, JPEG, or WebP magic bytes (max 4 MB).
-  - Routes to `VISION_PROVIDER_*` (OpenAI-compatible `image_url`, e.g., Gemini 2.5 Flash) when `VISION_PROVIDER_ENABLED="true"`, or falls back to Workers AI `@cf/meta/llama-3.2-11b-vision-instruct`.
+- **Vision & Multimodal Media (`src/vision.ts`, `POST /api/vision/analyze`, Telegram uploads):**
+  - Images (`PNG`, `JPEG`, `WebP`, max 4 MB): routes to enabled `VISION_PROVIDER_*` (OpenAI-compatible `image_url`), then automatically reuses enabled `FREE_FALLBACK_A_*` / `FREE_FALLBACK_B_*` (using Gemini native `inline_data` when targeting `generativelanguage.googleapis.com`), then falls back to Workers AI `@cf/meta/llama-3.2-11b-vision-instruct` (capped at `1.5 MB` inline memory guard).
+  - Audio, voice notes, video, and scanned PDFs (max 4 MB inline analysis): routes to Gemini native `inline_data` across enabled `VISION_PROVIDER_*` / `FREE_FALLBACK_A_*` / `FREE_FALLBACK_B_*` slots, with Workers AI `@cf/openai/whisper` fallback for audio `<= 1.5 MB`. Files `> 4 MB` (up to `10 MB`) are still archived safely to Google Drive without crashing the webhook.
 
 ---
 
@@ -127,11 +127,11 @@ Resolved root and category folder IDs are persisted in Durable Object state (`/d
 | `src/agent.ts` | Run orchestration, cron, high-fit auto-briefing & Gmail watcher | Loads shared short-term memory + persona + scoped approved memory; polls tracked Gmail threads + trusted job alerts; auto-drafts up to 3 `score >= 65` non-scam leads with Telegram 1-tap cards; never auto-applies |
 | `src/providers.ts` | Multi-provider task router, timeouts, circuit breakers | `AbortController` timeout enforcement; daily budget reservations; untrusted output framing |
 | `src/persona.ts` | Evolving persona synthesis & periodic reflection | Strict JSON extraction; preserves factual constraints; non-blocking auto-consolidation |
-| `src/vision.ts` | Image/screenshot validation & vision inference | Magic-byte MIME verification; 4 MB cap; external vision -> Workers AI Vision fallback |
+| `src/vision.ts` | Image, audio, video & scanned-PDF multimodal inference | Magic-byte MIME verification; 4 MB inline external cap / 1.5 MB Workers AI cap; reuses `VISION_PROVIDER_*` & `FREE_FALLBACK_A/B_*` (Gemini native `inline_data`) -> Workers AI Vision / Whisper |
 | `src/google-drive.ts` | Google Drive API v3 CRUD + category folder taxonomy | Auto-creates `Personal Agent` & `01`–`05` folders; DO-persisted folder ID cache with 404 self-healing; SHA-256 credential-fingerprinted token cache |
 | `src/gmail.ts` | Gmail API v3 MIME send (with attachments & threading) & watcher read | Gated on `GMAIL_ENABLED="true"`; `In-Reply-To`/`References`/`threadId` correlation; curated `TRUSTED_JOB_ALERT_DOMAINS` filter; optional `GMAIL_REFRESH_TOKEN` override |
-| `src/documents.ts` | File validation, version lineage, Drive organizer | Checks PDF/DOCX/UTF-8 magic bytes; rolls back Drive file if DO metadata save fails |
-| `src/document-text.ts` | Bounded PDF/DOCX/TXT text extraction | On-demand extraction only; no silent memory persistence |
+| `src/documents.ts` | File validation (`saveDocumentFromBytes`), version lineage, Drive organizer | Checks PDF/DOCX/UTF-8/image/video/audio magic bytes up to 10 MB; rolls back Drive file if DO metadata save fails |
+| `src/document-text.ts` | Bounded PDF/DOCX/TXT/CSV/MD/JSON text extraction (`extractDocumentTextFromBytes`) | Shared by Drive extraction and Telegram uploads; no silent memory persistence |
 | `src/sources.ts` | RSS/Atom feeds + Open Job APIs (`RemoteOK`, `Remotive`, `Arbeitnow`) | HTTPS & public-host validation; `OPEN_JOB_APIS_ENABLED="false"` safe default |
 | `src/opportunities.ts` | URL normalization, deterministic `-15%` pre-filter, scoring & risk flags | Discards scam/unpaid/expired & `>15%` below-floor leads pre-LLM; flags `-15%`..`0%` tolerance zone |
 | `src/applications.ts` | Application lifecycle stages & local-timezone follow-ups | Idempotent reminder marking per local date |
@@ -139,7 +139,7 @@ Resolved root and category folder IDs are persisted in Durable Object state (`/d
 | `src/docx-export.ts` & `src/pdf-export.ts` | XML-escaped DOCX & Workers-safe PDF generators | Plain text paragraphs only; no macros, active links, or Node `fs` dependencies |
 | `src/communications.ts` | Drafts, policy evaluation, send lock, revise/reject | Uses Gmail API when enabled, else Resend/Telegram/WhatsApp; channel-readiness guard + atomic send claim |
 | `src/notifications.ts` | Telegram (text + inline keyboards), WhatsApp, Resend | Redacted errors; timeout protected; `answerCallbackQuery` support |
-| `src/telegram-webhook.ts` | Owner-only Telegram bot & 1-tap inline cockpit | Secret header + `TELEGRAM_CHAT_ID` check; lease-based update dedup; `comm:*` & `app:*` callbacks (`<= 64B`); `/drafts`, `/approve`, `/reject`, `/remember`, `/memories`, `/persona`, `/evolve`, `/drive`, `/inbox [sync]`, `/reset` |
+| `src/telegram-webhook.ts` | Owner-only Telegram bot, multimedia uploads & 1-tap inline cockpit | Secret header + `TELEGRAM_CHAT_ID` check; lease-based update dedup; bounded file downloads (`<=10 MB`) with Drive archiving + OCR/text/transcription (`<=4 MB`); `comm:*` & `app:*` callbacks; `/drafts`, `/approve`, `/reject`, `/remember`, `/memories`, `/persona`, `/evolve`, `/drive`, `/inbox [sync]`, `/reset` |
 | `src/dashboard.ts` | Auth-gated 7-tab workspace UI | Login gate serves zero workspace HTML when logged out; inline `personaSummary` editor (`PUT /api/persona`); DOCX + PDF draft exports; Gmail sync & encrypted backup/restore UI; zero `innerHTML` sinks |
 | `src/security.ts` | HMAC session cookies, constant-time equal, origin & body limits | 8-hour `HttpOnly; Secure; SameSite=Strict` cookie |
 | `src/backup.ts` & `src/jobs.ts` | Encrypted AES-256-GCM state backups & resumable job queue | 100k PBKDF2 Workers cap; preserves `personaSummary`, profile, memory & pipeline; bounded retries & leases |

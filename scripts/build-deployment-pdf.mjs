@@ -103,10 +103,10 @@ function drawDiagram(kind) {
       "2  Install\nnpm ci; local secrets",
       "3  Verify\nverify twice; smoke test",
       "4  Cloudflare\nlogin; confirm account",
-      "5  Deploy\nR2 bucket; deploy",
+      "5  Deploy\nreview config; deploy",
       "6  Protect\nset ADMIN_TOKEN",
-      "7  Test live\nhealth; dashboard; files",
-      "8  Optional\nTelegram / email / AI",
+      "7  Test live\nhealth; dashboard; Drive",
+      "8  Optional\nTelegram / Gmail / AI",
       "9  Schedule\nenable cron last"
     ];
     const cw = 152, ch = 48, gapX = 24, gapY = 16;
@@ -123,7 +123,7 @@ function drawDiagram(kind) {
     card(x, top + 140, 152, 56, "Cloudflare secrets\nTokens and provider keys", "#f3e8ff");
     card(x + 210, top + 62, 178, 70, "Worker\nAuth, routes, validation, limits", "#fff4d6");
     card(x + w - 92, top + 14, 92, 44, "Durable\nObject", "#fff4d6");
-    card(x + w - 92, top + 78, 92, 44, "Private\nR2", "#f3e8ff");
+    card(x + w - 92, top + 78, 92, 44, "Google Drive\nOAuth Files", "#f3e8ff");
     card(x + w - 92, top + 142, 92, 44, "AI + channels", "#eaf2fb");
     arrow(x + 152, top + 28, x + 210, top + 82);
     arrow(x + 152, top + 98, x + 210, top + 98);

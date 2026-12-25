@@ -34,6 +34,14 @@ function stateJson(response: Response): Response {
   return new Response(response.body, { status: response.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
 }
 
+function decodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new Error("Invalid URL encoding");
+  }
+}
+
 function stringList(value: unknown, name: string): string[] {
   if (!Array.isArray(value) || value.length > 30 || value.some((item) => typeof item !== "string" || !item.trim() || item.length > 300)) throw new Error(`${name} must be a list of at most 30 strings`);
   return value.map((item) => item.trim());
@@ -90,7 +98,12 @@ export default {
           storageConfigured: isGoogleDriveConfigured(env),
           gmailConfigured: isGmailConfigured(env),
           openJobApisEnabled: (env.OPEN_JOB_APIS_ENABLED || "").toLowerCase() === "true",
-          visionConfigured: Boolean(env.AI || ((env.VISION_PROVIDER_ENABLED || "").toLowerCase() === "true" && env.VISION_PROVIDER_API_KEY && env.VISION_PROVIDER_BASE_URL && env.VISION_PROVIDER_MODEL))
+          visionConfigured: Boolean(
+            env.AI ||
+            ((env.VISION_PROVIDER_ENABLED || "").toLowerCase() === "true" && env.VISION_PROVIDER_API_KEY && env.VISION_PROVIDER_BASE_URL && env.VISION_PROVIDER_MODEL) ||
+            ((env.FREE_FALLBACK_A_ENABLED || "").toLowerCase() === "true" && env.FREE_FALLBACK_A_API_KEY && env.FREE_FALLBACK_A_BASE_URL && env.FREE_FALLBACK_A_MODEL) ||
+            ((env.FREE_FALLBACK_B_ENABLED || "").toLowerCase() === "true" && env.FREE_FALLBACK_B_API_KEY && env.FREE_FALLBACK_B_BASE_URL && env.FREE_FALLBACK_B_MODEL)
+          )
         }
       }, ready ? 200 : 503);
     }
@@ -158,10 +171,19 @@ export default {
       return stateJson(response);
     }
     if (url.pathname === "/api/persona" && (request.method === "GET" || request.method === "PUT")) {
+      let bodyText: string | undefined;
+      if (request.method === "PUT") {
+        try {
+          const parsed = await request.json();
+          bodyText = JSON.stringify(parsed);
+        } catch {
+          return json({ error: "Invalid persona JSON body" }, 400);
+        }
+      }
       const response = await stateStub(env).fetch("https://state/persona", {
         method: request.method,
         headers: request.method === "PUT" ? { "Content-Type": "application/json" } : undefined,
-        body: request.method === "PUT" ? await request.text() : undefined
+        body: bodyText
       });
       return stateJson(response);
     }
@@ -219,11 +241,14 @@ export default {
       try { return json(await organizeDocumentsInDrive(env)); }
       catch (error) { return json({ error: error instanceof Error ? error.message : "Drive organization failed" }, 400); }
     }
-    if (url.pathname.startsWith("/api/documents/") && url.pathname.endsWith("/download") && request.method === "GET") {
-      return await downloadDocument(decodeURIComponent(url.pathname.split("/")[3]), env);
+    const docDownloadMatch = url.pathname.match(/^\/api\/documents\/([^/]+)\/download$/);
+    if (docDownloadMatch && request.method === "GET") {
+      try { return await downloadDocument(decodeSegment(docDownloadMatch[1]), env); }
+      catch (error) { return json({ error: error instanceof Error ? error.message : "Invalid document request" }, 400); }
     }
-    if (url.pathname.startsWith("/api/documents/") && url.pathname.endsWith("/extract") && request.method === "POST") {
-      try { return json(await extractDocumentText(env, decodeURIComponent(url.pathname.split("/")[3]))); }
+    const docExtractMatch = url.pathname.match(/^\/api\/documents\/([^/]+)\/extract$/);
+    if (docExtractMatch && request.method === "POST") {
+      try { return json(await extractDocumentText(env, decodeSegment(docExtractMatch[1]))); }
       catch (error) { return json({ error: error instanceof Error ? error.message : "Document extraction failed" }, 400); }
     }
     if (url.pathname === "/api/profile/analyze" && request.method === "POST") {
@@ -235,9 +260,14 @@ export default {
         return json({ error: String(error instanceof Error ? error.message : error) }, 400);
       }
     }
-    if (url.pathname.startsWith("/api/documents/") && request.method === "DELETE") {
-      await deleteDocument(decodeURIComponent(url.pathname.split("/").pop() || ""), env);
-      return json({ ok: true });
+    const docDeleteMatch = url.pathname.match(/^\/api\/documents\/([^/]+)$/);
+    if (docDeleteMatch && request.method === "DELETE") {
+      try {
+        await deleteDocument(decodeSegment(docDeleteMatch[1]), env);
+        return json({ ok: true });
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "Document deletion failed" }, 400);
+      }
     }
     if (url.pathname === "/api/vision/analyze" && request.method === "POST") {
       try {
@@ -422,8 +452,9 @@ export default {
       try { return json(await createCommunicationDraft(env, await request.json()), 201); }
       catch (error) { return json({ error: String(error instanceof Error ? error.message : error) }, 400); }
     }
-    if (url.pathname.startsWith("/api/communications/") && url.pathname.endsWith("/send") && request.method === "POST") {
-      try { return json(await approveAndSend(env, decodeURIComponent(url.pathname.split("/")[3]))); }
+    const commSendMatch = url.pathname.match(/^\/api\/communications\/([^/]+)\/send$/);
+    if (commSendMatch && request.method === "POST") {
+      try { return json(await approveAndSend(env, decodeSegment(commSendMatch[1]))); }
       catch (error) { return json({ error: String(error instanceof Error ? error.message : error) }, 400); }
     }
     if (url.pathname === "/api/negotiation/evaluate" && request.method === "POST") {
@@ -461,15 +492,19 @@ export default {
       try { return json(await createJob(env, await request.json()), 201); }
       catch (error) { return json({ error: error instanceof Error ? error.message : "Invalid job request" }, 400); }
     }
-    if (url.pathname.startsWith("/api/jobs/") && request.method === "DELETE") {
-      const id = decodeURIComponent(url.pathname.slice("/api/jobs/".length));
-      if (!id || id.length > 100 || id.includes("/")) return json({ error: "Invalid job id" }, 400);
+    const jobDeleteMatch = url.pathname.match(/^\/api\/jobs\/([^/]+)$/);
+    if (jobDeleteMatch && request.method === "DELETE") {
+      let id: string;
+      try { id = decodeSegment(jobDeleteMatch[1]); }
+      catch { return json({ error: "Invalid job id" }, 400); }
+      if (!id || id.length > 100) return json({ error: "Invalid job id" }, 400);
       return stateJson(await stateStub(env).fetch("https://state/jobs/delete", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id })
       }));
     }
-    if (url.pathname.startsWith("/api/jobs/") && url.pathname.endsWith("/run") && request.method === "POST") {
-      try { return json(await runJob(env, decodeURIComponent(url.pathname.split("/")[3] || ""))); }
+    const jobRunMatch = url.pathname.match(/^\/api\/jobs\/([^/]+)\/run$/);
+    if (jobRunMatch && request.method === "POST") {
+      try { return json(await runJob(env, decodeSegment(jobRunMatch[1]))); }
       catch (error) { return json({ error: error instanceof Error ? error.message : "Job could not be run" }, 400); }
     }
     if (url.pathname === "/api/retention" && (request.method === "GET" || request.method === "PUT")) {

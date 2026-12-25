@@ -85,10 +85,6 @@ export async function notify(env: Env, message: string): Promise<boolean> {
     try { await sendMessage(env, "telegram", env.TELEGRAM_CHAT_ID, message); delivered = true; }
     catch { console.error(JSON.stringify({ event: "notification_failed", channel: "telegram", error: "delivery_failed" })); }
   }
-  if (env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_RECIPIENT_PHONE) {
-    try { await sendMessage(env, "whatsapp", env.WHATSAPP_RECIPIENT_PHONE, message); delivered = true; }
-    catch { console.error(JSON.stringify({ event: "notification_failed", channel: "whatsapp", error: "delivery_failed" })); }
-  }
   return delivered;
 }
 

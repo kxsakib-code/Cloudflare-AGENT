@@ -13,7 +13,7 @@ function renderPreviewHtml() {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>sakib-personal-agent — Ready for Cloudflare</title>
+  <title>cloudflare-agent — Ready for Cloudflare</title>
   <style>
     :root { color-scheme: light; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: #f8fafc; color: #0f172a; line-height: 1.5; }
@@ -31,7 +31,7 @@ function renderPreviewHtml() {
 </head>
 <body>
   <main>
-    <h1>sakib-personal-agent</h1>
+    <h1>cloudflare-agent</h1>
     <p>Cloudflare Worker repository is cleaned and verified. The native <code>workerd</code> runtime is unavailable in this sandbox CPU, so this lightweight preview is running instead.</p>
     <div class="card">
       <div class="ok">Status: Ready for baseline Cloudflare deployment</div>
@@ -64,7 +64,7 @@ function startFallbackServer() {
     const urlPath = (req.url || "/").split("?")[0];
     if (urlPath === "/health") {
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      res.end(JSON.stringify({ ok: true, mode: "preview-fallback", worker: "sakib-personal-agent" }));
+      res.end(JSON.stringify({ ok: true, mode: "preview-fallback", worker: "cloudflare-agent" }));
       return;
     }
     if (urlPath === "/manual.pdf" && fs.existsSync(MANUAL_PATH)) {

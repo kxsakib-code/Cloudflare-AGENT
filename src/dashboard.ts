@@ -324,7 +324,7 @@ function workspaceHtml(): string {
     <section class="panel" id="tab-documents">
       <div class="page-head">
         <h2>Private Documents</h2>
-        <p>Upload, list, extract text from, and delete PDF, DOCX, and UTF-8 TXT files stored in Google Drive (max 10 MB).</p>
+        <p>Upload, list, extract text from, and delete PDF, DOCX, text (TXT/CSV/MD/JSON), images, audio, or video stored in Google Drive (max 10 MB).</p>
       </div>
       <div class="card">
         <h3>Upload document</h3>
@@ -340,8 +340,8 @@ function workspaceHtml(): string {
             </select>
           </div>
           <div class="field">
-            <label for="file">File (PDF, DOCX, or TXT)</label>
-            <input id="file" type="file" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain">
+            <label for="file">File (PDF, DOCX, TXT/CSV/MD/JSON, image, audio, video)</label>
+            <input id="file" type="file" accept=".pdf,.docx,.txt,.csv,.md,.json,.png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.ogg,.mp3,.m4a,.wav,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/csv,text/markdown,application/json,image/png,image/jpeg,image/webp,video/mp4,video/quicktime,video/webm,audio/ogg,audio/mpeg,audio/mp4,audio/wav">
           </div>
         </div>
         <div class="row">

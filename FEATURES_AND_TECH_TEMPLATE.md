@@ -22,7 +22,7 @@ It combines a 24/7 cloud workspace, multi-channel messaging (Web Dashboard, Tele
 - **7-Tab Workspace:**
   1. **Overview & Agent:** Run task-specific AI workflows and inspect execution history.
   2. **Profile & Memory:** Manage verified facts, approve/revoke memories, inspect short-term context, and directly edit or auto-evolve the persona summary.
-  3. **Documents & Vision:** Upload files to organized cloud folders, extract text from PDFs/DOCX/TXT, or run AI Vision OCR on images/screenshots.
+  3. **Documents & Vision:** Upload PDF, DOCX, TXT/CSV/MD/JSON, images, audio, or video (max 10 MB) to organized cloud folders, extract text, or run AI Vision/OCR on screenshots.
   4. **Opportunities:** Track jobs, contracts, and client leads with automated fit scoring, deduplication, and scam/floor risk warnings.
   5. **Applications & Drafts:** Manage stages (`review` -> `offer`), draft tailored cover letters, client proposals/SOWs, and portfolio case studies with one-click DOCX and PDF export.
   6. **Communications & Policy:** Draft messages, evaluate pricing/terms against minimum negotiation floors, search or sync Gmail threads, and require explicit approval before sending.
@@ -37,7 +37,7 @@ It combines a 24/7 cloud workspace, multi-channel messaging (Web Dashboard, Tele
 Instead of forcing one model to do everything, requests are automatically routed by task complexity:
 - **Fast Chat & Triage:** Lightweight fast model for instant conversation and low quota usage.
 - **Deep Reasoning & Drafting:** High-capability reasoning model for client proposals, contract evaluations, negotiation analysis, and persona synthesis.
-- **Vision & Screenshot Intelligence:** Reads uploaded `PNG` / `JPEG` / `WebP` screenshots (job posts, technical drawings, handwritten notes, specifications) and transfers extracted details straight into the Opportunity pipeline.
+- **Multimodal Media Intelligence:** Reads uploaded images (`PNG`/`JPEG`/`WebP`), scanned PDFs, audio/voice notes, and short videos (up to 4 MB inline via Gemini native `inline_data` or Workers AI Vision/Whisper up to 1.5 MB), transferring extracted details directly into chat context and the Opportunity pipeline.
 - **Built-in Guardrails:** Per-provider daily quota reservations, spending caps (paid failover disabled by default), request timeouts, and automatic circuit breakers.
 
 ### D. Automated Cloud Document Organization (Google Drive)
@@ -51,7 +51,7 @@ Instead of forcing one model to do everything, requests are automatically routed
 - Persists resolved folder IDs in Durable Object state (with automatic stale-cache recovery) to avoid redundant API lookups, tracks numbered document versions, and includes a one-click **Organize Drive folders** tool to tidy legacy uploads without breaking links or file IDs.
 
 ### E. Two-Way Communications & 1-Tap Approval Cockpit
-- **Telegram Bot & 1-Tap Decision Cards:** Private owner-only chat supporting `/career`, `/outsourcing`, `/portfolio`, `/drafts`, `/approve`, `/reject`, `/remember`, `/memories`, `/persona`, `/evolve`, `/drive`, `/inbox`, and `/reset`, plus interactive inline buttons (**Approve & Send**, **Shortlist**, **Revise**, **Reject**) on high-fit opportunity briefs.
+- **Telegram Bot, Multimedia Uploads & 1-Tap Decision Cards:** Private owner-only chat accepting text, commands, photos, PDFs, DOCX, TXT/CSV/MD/JSON, audio/voice notes, and videos (up to 10 MB archived to Google Drive; `<= 4 MB` analyzed by AI/OCR/transcription with `extraContext`), plus `/career`, `/outsourcing`, `/portfolio`, `/drafts`, `/approve`, `/reject`, `/remember`, `/memories`, `/persona`, `/evolve`, `/drive`, `/inbox`, `/reset`, and interactive inline buttons (**Approve & Send**, **Shortlist**, **Revise**, **Reject**).
 - **High-Fit Auto-Briefing:** Automatically prepares tailored response drafts and concise "why it fits / rate & risk check" briefings for top-scoring (`>= 65`, non-scam) opportunities while summarizing lower-priority leads cleanly to preserve AI quota.
 - **Gmail Two-Way Threading & Watcher:** Drafts and sends threaded owner-approved emails (`In-Reply-To` / `References` / `threadId`, up to 3 Drive attachments), polls *only* active tracked client threads and curated reputable job-alert domains (saving API/LLM quota via a persistent deduplication cursor), evaluates inbound pricing offers against minimum floors, and pushes threaded counter-reply drafts to Telegram for 1-tap approval.
 - **WhatsApp / Resend Ready:** Optional client outreach adapters and domain-verified transactional email.
@@ -72,7 +72,7 @@ Instead of forcing one model to do everything, requests are automatically routed
 | **Document Storage** | Google Drive API v3 (OAuth 2.0) | Categorized cloud document storage with version tracking |
 | **Email Transport** | Gmail API v3 (OAuth 2.0 MIME) + Resend fallback | Inbox search/read and attachment-capable outbound email |
 | **Chat Interface** | Telegram Bot API (Secret Webhook) + Web SPA | Mobile-first owner control and notification delivery |
-| **AI & Vision Engine** | Cloudflare Workers AI + OpenAI-Compatible Routing | Multi-model task routing (8B fast, 70B reasoning, Llama 3.2 Vision, Gemini/OpenRouter/Groq fallbacks) |
+| **AI & Vision Engine** | Cloudflare Workers AI + OpenAI-Compatible & Gemini Native Routing | Multi-model task routing (8B fast, 70B reasoning, Llama 3.2 Vision, Whisper audio, Gemini native multimodal `inline_data`) |
 | **Document Processing** | `unpdf` (PDF parsing), `fflate` (DOCX ZIP/XML), pure-TS PDF 1.4 export, Web Crypto (`AES-256-GCM`) | Text extraction, DOCX & PDF export generation, encrypted state backup/restore |
 | **Quality & CI** | Vitest, TypeScript (`tsc`), Wrangler CLI, GitHub Actions | Automated unit tests, strict type verification, bundle validation |
 

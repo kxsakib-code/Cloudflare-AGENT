@@ -21,6 +21,12 @@
 - [x] **Dashboard Encrypted Backup/Restore, Readiness Check & Gmail Sync UI:** Added in-browser AES-256-GCM backup export/restore controls, `/health` readiness check button, and one-click Gmail tracked-thread sync (`POST /api/gmail/sync`) in `src/dashboard.ts`.
 - [ ] **Live Security & Backup Restore Rehearsal:** Automated Worker HTTP export -> wipe -> restore rehearsal (including `personaSummary` preservation in `src/backup.ts`) verified in `tests/core.test.ts`; perform live click-through rehearsal on the deployed Cloudflare Worker once Owner Setup Gates above are deployed.
 
+### Priority Bundle 7 — Telegram Multimedia & Multimodal AI Hardening `[Code Complete — Live Deploy Pending]`
+- [x] **Expanded Upload Validation & Shared Text Extraction (`src/documents.ts`, `src/document-text.ts`):** Added magic-byte / UTF-8 validation for `PNG/JPEG/WebP`, `OGG/MP3/M4A/WAV`, `MP4/MOV/WebM`, `PDF`, `DOCX`, and `TXT/CSV/MD/JSON` (`10 MB` cap), shared `saveDocumentFromBytes()` / `extractDocumentTextFromBytes()`, and synced Dashboard file picker wording and `accept` attributes (`src/dashboard.ts`).
+- [x] **Multimodal Vision, Audio, Video & Scanned-PDF Routing (`src/vision.ts`, `src/index.ts`):** Added `analyzeMultimodalMedia()` (Gemini native `inline_data` across enabled `VISION_PROVIDER_*` and `FREE_FALLBACK_A/B_*` slots, plus Workers AI `@cf/openai/whisper` fallback for `audio/* <= 1.5 MB`) and updated `/health` `visionConfigured` detection.
+- [x] **Telegram Multimedia Webhook Hardening (`src/telegram-webhook.ts`, `src/agent.ts`):** Handled `photo`, `document`, `video`, `video_note`, `voice`, and `audio` messages with strict `file_id` / `file_path` checks, bounded streaming downloads (`10 MB`), non-fatal Drive archiving, accurate fallback wording when Drive is unconfigured or upload fails, and `TS2353` call-site fix.
+- [ ] **Live Telegram Multimedia Smoke Test:** Send a real photo, voice note, PDF, and short video clip to the deployed bot once Owner Setup Gates (free Gemini key + redeploy) are live to confirm end-to-end replies and optional Drive archiving.
+
 ---
 
 ## Next Version Backlog (Deferred — Not In Current Release)

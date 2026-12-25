@@ -13,9 +13,12 @@ import { buildMultipartUploadBody, deleteDriveFile, folderNameForCategory, getDr
 import { buildGmailMimeMessage, buildTrustedJobAlertQuery, bytesToBase64Url, isGmailConfigured, listRecentGmailMessages, sendGmailMessage, TRUSTED_JOB_ALERT_DOMAINS } from "../src/gmail";
 import { buildMessages, isHeavyReasoningTask } from "../src/providers";
 import { parsePersonaJson } from "../src/persona";
-import { analyzeImage, detectImageMime } from "../src/vision";
+import { analyzeImage, analyzeMultimodalMedia, detectImageMime } from "../src/vision";
+import { validateDocumentBytes } from "../src/documents";
+import { extractDocumentTextFromBytes } from "../src/document-text";
 import { dashboardHtml } from "../src/dashboard";
 import { handleCallbackAction, handleTelegramWebhook } from "../src/telegram-webhook";
+import { notify } from "../src/notifications";
 import worker from "../src/index";
 import type { ApplicationRecord, CommunicationRecord, CompanionHeartbeat, Env, GmailWatcherState, NegotiationPolicy, OpportunityRecord, PersonalProfile, PrivateDocument } from "../src/types";
 
@@ -1481,3 +1484,286 @@ describe("Priority Bundle 6: PDF export, inline persona editor & encrypted backu
     expect((store.personaSummary as { summary: string }).summary).toBe("Edited inline summary");
   });
 });
+
+describe("Full Audit & Security Boundary Verification", () => {
+  it("returns 400 on malformed JSON in PUT /api/persona and malformed URL segments without 500 crashes", async () => {
+    const mockState = {
+      idFromName: () => ({} as DurableObjectId),
+      get: () => ({
+        fetch: async (reqUrl: string) => {
+          if (reqUrl.endsWith("/rate-limit")) return Response.json({ allowed: true });
+          return Response.json({ ok: true });
+        }
+      })
+    } as unknown as DurableObjectNamespace;
+
+    const env = { AGENT_STATE: mockState, REQUIRE_AUTH: "true", ADMIN_TOKEN: "audit-admin-secret" } as Env;
+    const headers = { Authorization: "Bearer audit-admin-secret" };
+
+    const badPersonaRes = await worker.fetch(new Request("https://worker.example/api/persona", {
+      method: "PUT",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: "{not-valid-json"
+    }), env);
+    expect(badPersonaRes.status).toBe(400);
+    expect(await badPersonaRes.json()).toEqual({ error: "Invalid persona JSON body" });
+
+    const badUrlRes = await worker.fetch(new Request("https://worker.example/api/documents/%ZZ/download", {
+      headers
+    }), env);
+    expect(badUrlRes.status).toBe(400);
+    expect(await badUrlRes.json()).toEqual({ error: "Invalid URL encoding" });
+  });
+
+  it("checks channel readiness before claiming a draft in approveAndSend so disabled email preserves draft status", async () => {
+    let claimCalled = false;
+    let patchCalled = false;
+    const draftRecord: CommunicationRecord = {
+      id: "comm-draft-1",
+      channel: "email",
+      recipient: "hr@company.example",
+      subject: "Follow-up",
+      body: "Checking status on the engineering role.",
+      status: "draft",
+      createdAt: "2026-12-23T00:00:00.000Z"
+    };
+
+    const mockState = {
+      idFromName: () => ({} as DurableObjectId),
+      get: () => ({
+        fetch: async (reqUrl: string, init?: RequestInit) => {
+          if (reqUrl.endsWith("/rate-limit")) return Response.json({ allowed: true });
+          if (reqUrl.endsWith("/communications/claim")) {
+            claimCalled = true;
+            return Response.json({ ok: true });
+          }
+          if (reqUrl.endsWith("/communications") && init?.method === "PATCH") {
+            patchCalled = true;
+            return Response.json(draftRecord);
+          }
+          if (reqUrl.endsWith("/communications")) return Response.json([draftRecord]);
+          return Response.json({ ok: true });
+        }
+      })
+    } as unknown as DurableObjectNamespace;
+
+    const env = {
+      AGENT_STATE: mockState,
+      REQUIRE_AUTH: "true",
+      ADMIN_TOKEN: "audit-admin-secret",
+      EMAIL_ENABLED: "false",
+      GMAIL_ENABLED: "false"
+    } as Env;
+
+    const sendRes = await worker.fetch(new Request("https://worker.example/api/communications/comm-draft-1/send", {
+      method: "POST",
+      headers: { Authorization: "Bearer audit-admin-secret" }
+    }), env);
+
+    expect(sendRes.status).toBe(400);
+    const body = await sendRes.json() as { error: string };
+    expect(body.error).toContain("Email sending is disabled");
+    expect(claimCalled).toBe(false);
+    expect(patchCalled).toBe(false);
+  });
+
+  it("restricts owner notify() strictly to Telegram even when WhatsApp credentials are present", async () => {
+    const calledUrls: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calledUrls.push(target);
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+
+    try {
+      const env = {
+        TELEGRAM_BOT_TOKEN: "tg-token-123",
+        TELEGRAM_CHAT_ID: "999888",
+        WHATSAPP_ACCESS_TOKEN: "wa-legacy-token",
+        WHATSAPP_PHONE_NUMBER_ID: "wa-phone-id",
+        WHATSAPP_RECIPIENT_PHONE: "8801700000000"
+      } as Env;
+
+      const delivered = await notify(env, "Owner alert test");
+      expect(delivered).toBe(true);
+      expect(calledUrls).toHaveLength(1);
+      expect(calledUrls[0]).toContain("api.telegram.org/bottg-token-123/sendMessage");
+      expect(calledUrls.some((u) => u.includes("graph.facebook.com"))).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("Telegram Multimedia & Multimodal AI Hardening", () => {
+  it("validates expanded document/media magic bytes and extracts structured text formats", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const oggBytes = new TextEncoder().encode("OggS\x00\x02\x00\x00\x00\x00\x00\x00");
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
+    const webmBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    const wavBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]);
+
+    expect(() => validateDocumentBytes("image/png", pngBytes)).not.toThrow();
+    expect(() => validateDocumentBytes("audio/ogg", oggBytes)).not.toThrow();
+    expect(() => validateDocumentBytes("video/mp4", mp4Bytes)).not.toThrow();
+    expect(() => validateDocumentBytes("video/webm", webmBytes)).not.toThrow();
+    expect(() => validateDocumentBytes("audio/wav", wavBytes)).not.toThrow();
+    expect(() => validateDocumentBytes("image/png", oggBytes)).toThrow(/does not match PNG/);
+    expect(() => validateDocumentBytes("video/mp4", pngBytes)).toThrow(/does not match MP4/);
+    expect(() => validateDocumentBytes("application/x-msdownload", pngBytes)).toThrow(/unsupported file type/);
+
+    const csv = await extractDocumentTextFromBytes("text/csv", new TextEncoder().encode("role,salary\nELV Lead,80000"));
+    expect(csv.text).toContain("ELV Lead,80000");
+    const jsonText = await extractDocumentTextFromBytes("application/json", new TextEncoder().encode('{"client":"Acme"}'));
+    expect(jsonText.text).toContain('"client":"Acme"');
+  });
+
+  it("routes images and audio/video/scanned PDFs to Gemini native inline_data when FREE_FALLBACK_A uses Gemini", async () => {
+    const calledUrls: string[] = [];
+    let capturedMime = "";
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calledUrls.push(target);
+      if (target.includes("generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")) {
+        const body = JSON.parse(String(init?.body)) as {
+          contents: Array<{ parts: Array<{ inline_data?: { mime_type: string } }> }>;
+        };
+        capturedMime = body.contents[0].parts.find((p) => p.inline_data)?.inline_data?.mime_type || "";
+        return Response.json({
+          candidates: [{ content: { parts: [{ text: "Voice note: Client offers 90,000 BDT for CCTV layout." }] } }]
+        });
+      }
+      throw new Error(`Unexpected fetch: ${target}`);
+    }) as typeof fetch;
+
+    const mockState = {
+      idFromName: () => ({} as DurableObjectId),
+      get: () => ({
+        fetch: async (reqUrl: string) => {
+          if (reqUrl.includes("provider-health")) return Response.json({});
+          return Response.json({ ok: true });
+        }
+      })
+    } as unknown as DurableObjectNamespace;
+
+    const env = {
+      AGENT_STATE: mockState,
+      FREE_FALLBACK_A_ENABLED: "true",
+      FREE_FALLBACK_A_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai",
+      FREE_FALLBACK_A_MODEL: "gemini-2.5-flash",
+      FREE_FALLBACK_A_API_KEY: "gem-test-key"
+    } as Env;
+
+    try {
+      const oggBytes = new TextEncoder().encode("OggS\x00\x02\x00\x00\x00\x00\x00\x00fake-audio");
+      const res = await analyzeMultimodalMedia(env, { bytes: oggBytes, mimeType: "audio/ogg" });
+      expect(res.provider).toBe("fallback-a-multimodal");
+      expect(capturedMime).toBe("audio/ogg");
+      expect(res.text).toContain("90,000 BDT");
+
+      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+      const imgRes = await analyzeImage(env, { bytes: pngBytes, mimeType: "image/png" });
+      expect(imgRes.provider).toBe("fallback-a-multimodal");
+      expect(capturedMime).toBe("image/png");
+      expect(calledUrls).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("handles Telegram photo and document uploads end-to-end without crashing when Drive is unconfigured", async () => {
+    const sentMessages: string[] = [];
+    const originalFetch = globalThis.fetch;
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (target.includes("/getFile?file_id=tg_file_12345")) {
+        return Response.json({ ok: true, result: { file_path: "documents/job.png", file_size: pngBytes.byteLength } });
+      }
+      if (target.includes("/file/bottg-tok/documents/job.png")) {
+        return new Response(pngBytes, { status: 200, headers: { "Content-Type": "image/png" } });
+      }
+      if (target.includes("generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")) {
+        return Response.json({
+          candidates: [{ content: { parts: [{ text: "Remote ELV Designer — BDT 110,000/month" }] } }]
+        });
+      }
+      if (target.includes("generativelanguage.googleapis.com/v1beta/openai/chat/completions")) {
+        return Response.json({
+          choices: [{ message: { content: "Strong fit: BDT 110,000/mo exceeds your 50,000 BDT floor." } }]
+        });
+      }
+      if (target.includes("/sendMessage")) {
+        const payload = JSON.parse(String(init?.body)) as { text: string };
+        sentMessages.push(payload.text);
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected fetch: ${target}`);
+    }) as typeof fetch;
+
+    const mockState = {
+      idFromName: () => ({} as DurableObjectId),
+      get: () => ({
+        fetch: async (reqUrl: string) => {
+          if (reqUrl.endsWith("/telegram/update/claim")) return Response.json({ claimed: true });
+          if (reqUrl.endsWith("/profile")) {
+            return Response.json({
+              name: "Sakib", location: "Dhaka", languages: ["English"], primaryTracks: ["CCTV"],
+              skills: ["ELV"], minimumMonthlySalaryBDT: 50000, maximumMonthlySalaryBDT: 150000,
+              minimumProjectValueBDT: 50000, preferredChannels: ["telegram"], targetMarkets: ["Global"], portfolioProjects: []
+            });
+          }
+          if (reqUrl.endsWith("/memory") || reqUrl.endsWith("/opportunities") || reqUrl.endsWith("/applications") || reqUrl.endsWith("/memory/short-term")) {
+            return Response.json([]);
+          }
+          if (reqUrl.endsWith("/persona")) {
+            return Response.json({ summary: "", communicationStyle: "", strengthsAndTraits: [], prioritiesAndBoundaries: [], turnCountAtLastUpdate: 0, version: 0, updatedAt: "" });
+          }
+          if (reqUrl.includes("provider-health")) return Response.json({});
+          return Response.json({ ok: true });
+        }
+      })
+    } as unknown as DurableObjectNamespace;
+
+    const env = {
+      AGENT_STATE: mockState,
+      TELEGRAM_BOT_TOKEN: "tg-tok",
+      TELEGRAM_CHAT_ID: "777111",
+      TELEGRAM_WEBHOOK_SECRET: "tg-secret-ok",
+      FREE_FALLBACK_A_ENABLED: "true",
+      FREE_FALLBACK_A_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai",
+      FREE_FALLBACK_A_MODEL: "gemini-2.5-flash",
+      FREE_FALLBACK_A_API_KEY: "gem-test-key"
+    } as Env;
+
+    try {
+      const req = new Request("https://worker.example/api/telegram/webhook", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": "tg-secret-ok"
+        },
+        body: JSON.stringify({
+          update_id: 900123,
+          message: {
+            chat: { id: 777111 },
+            caption: "Check if this job fits me",
+            document: { file_id: "tg_file_12345", file_name: "job.png", mime_type: "image/png", file_size: pngBytes.byteLength }
+          }
+        })
+      });
+      const res = await handleTelegramWebhook(req, env);
+      expect(res.status).toBe(200);
+      expect(sentMessages).toHaveLength(1);
+      expect(sentMessages[0]).toContain("Google Drive is not configured yet");
+      expect(sentMessages[0]).toContain("Image analyzed via fallback-a-multimodal");
+      expect(sentMessages[0]).toContain("110,000");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+

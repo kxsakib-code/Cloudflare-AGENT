@@ -1,20 +1,56 @@
-import type { AgentMode, Env, MemoryCategory, MemoryItem, OpportunityRecord, PersonaSummary } from "./types";
+import type { AgentMode, DocumentCategory, Env, MemoryCategory, MemoryItem, OpportunityRecord, PersonaSummary } from "./types";
 import { buildTelegramDecisionKeyboard, processGmailInboxWatch, runAgent } from "./agent";
 import { answerTelegramCallback, sendTelegramMessage } from "./notifications";
 import { stateStub } from "./state";
 import { constantTimeEqual } from "./security";
-import { listDocuments, organizeDocumentsInDrive } from "./documents";
-import { folderNameForCategory } from "./google-drive";
+import { listDocuments, MAX_UPLOAD_BYTES, organizeDocumentsInDrive, saveDocumentFromBytes } from "./documents";
+import { extractDocumentTextFromBytes } from "./document-text";
+import { folderNameForCategory, isGoogleDriveConfigured } from "./google-drive";
 import { isGmailConfigured, listRecentGmailMessages } from "./gmail";
 import { consolidatePersona } from "./persona";
 import { approveAndSend, isChannelReadyForSend, listCommunications, rejectCommunication, reviseCommunicationDraft } from "./communications";
 import { listApplications, updateApplication } from "./applications";
 import { updateOpportunity } from "./opportunities";
 import { runAI } from "./providers";
+import { analyzeImage, analyzeMultimodalMedia, type SupportedMediaMime } from "./vision";
+
+interface TelegramPhotoSize {
+  file_id: string;
+  file_size?: number;
+  width?: number;
+  height?: number;
+}
+
+interface TelegramDocument {
+  file_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
+interface TelegramMediaFile {
+  file_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+  duration?: number;
+}
+
+interface TelegramMessage {
+  text?: string;
+  caption?: string;
+  chat?: { id?: number | string };
+  photo?: TelegramPhotoSize[];
+  document?: TelegramDocument;
+  video?: TelegramMediaFile;
+  video_note?: TelegramMediaFile;
+  audio?: TelegramMediaFile;
+  voice?: TelegramMediaFile;
+}
 
 interface TelegramUpdate {
   update_id?: number;
-  message?: { text?: string; chat?: { id?: number | string } };
+  message?: TelegramMessage;
   callback_query?: {
     id?: string;
     from?: { id?: number | string };
@@ -37,6 +73,29 @@ type ParsedCommand =
   | { kind: "reject"; prefix: string }
   | { kind: "agent"; mode: AgentMode; instruction: string; userTurn: string };
 
+const MAX_INLINE_MEDIA_BYTES = 4 * 1024 * 1024;
+const TEXT_EXTRACTABLE_MIMES = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "text/plain",
+  "text/csv",
+  "text/markdown",
+  "application/json"
+]);
+const MULTIMODAL_MIMES = new Set<SupportedMediaMime>([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "application/pdf",
+  "audio/ogg",
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/wav",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime"
+]);
+
 function inferMemoryCategory(content: string): MemoryCategory {
   if (/\b(salary|bdt|rate|compensation|pay|minimum|floor|budget|usd)\b/i.test(content)) return "salary_preferences";
   if (/\b(negotiat|contract|approval|deadline|scope|payment terms?)\b/i.test(content)) return "negotiation_rules";
@@ -46,6 +105,122 @@ function inferMemoryCategory(content: string): MemoryCategory {
   if (/\b(service|package|deliverable|consulting)\b/i.test(content)) return "service_packages";
   if (/\b(prefer|remote|dhaka|hybrid|relocat|timezone|availability|notice)\b/i.test(content)) return "career_preferences";
   return "professional_profile";
+}
+
+function inferDocumentCategory(caption: string, fileName: string): DocumentCategory {
+  const combined = `${caption} ${fileName}`.toLowerCase();
+  if (/\b(cv|resume|curriculum vitae|biodata)\b/.test(combined)) return "resume";
+  if (/\b(cert|certificate|diploma|license|credential|degree)\b/.test(combined)) return "certificate";
+  if (/\b(portfolio|case study|project|demo|fuglu|showcase)\b/.test(combined)) return "portfolio";
+  if (/\b(contract|sow|agreement|invoice|nda|proposal|client)\b/.test(combined)) return "contract";
+  return "other";
+}
+
+function inferMimeType(declared: string | undefined, fileName: string, bytes: Uint8Array, fallbackMime: string): string {
+  const prefix = bytes.subarray(0, 12);
+  if (prefix.byteLength >= 4 && prefix[0] === 0x25 && prefix[1] === 0x50 && prefix[2] === 0x44 && prefix[3] === 0x46) return "application/pdf";
+  if (prefix.byteLength >= 4 && prefix[0] === 0x89 && prefix[1] === 0x50 && prefix[2] === 0x4e && prefix[3] === 0x47) return "image/png";
+  if (prefix.byteLength >= 3 && prefix[0] === 0xff && prefix[1] === 0xd8 && prefix[2] === 0xff) return "image/jpeg";
+  if (prefix.byteLength >= 12 && prefix[0] === 0x52 && prefix[1] === 0x49 && prefix[2] === 0x46 && prefix[3] === 0x46 && prefix[8] === 0x57 && prefix[9] === 0x45 && prefix[10] === 0x42 && prefix[11] === 0x50) return "image/webp";
+  if (prefix.byteLength >= 4 && new TextDecoder().decode(prefix.slice(0, 4)) === "OggS") return "audio/ogg";
+  if (prefix.byteLength >= 12 && prefix[0] === 0x52 && prefix[1] === 0x49 && prefix[2] === 0x46 && prefix[3] === 0x46 && prefix[8] === 0x57 && prefix[9] === 0x41 && prefix[10] === 0x56 && prefix[11] === 0x45) return "audio/wav";
+  if (prefix.byteLength >= 4 && prefix[0] === 0x1a && prefix[1] === 0x45 && prefix[2] === 0xdf && prefix[3] === 0xa3) return "video/webm";
+  if (prefix.byteLength >= 8 && prefix[4] === 0x66 && prefix[5] === 0x74 && prefix[6] === 0x79 && prefix[7] === 0x70) {
+    return declared?.startsWith("audio/") || /\.m4a$/i.test(fileName) ? "audio/mp4" : declared === "video/quicktime" || /\.mov$/i.test(fileName) ? "video/quicktime" : "video/mp4";
+  }
+
+  const cleanDeclared = (declared || "").split(";")[0].trim().toLowerCase();
+  if (cleanDeclared === "image/jpg") return "image/jpeg";
+  if (cleanDeclared === "audio/mp3") return "audio/mpeg";
+  if (cleanDeclared === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || /\.docx$/i.test(fileName)) {
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  }
+  if (/\.csv$/i.test(fileName) || cleanDeclared === "text/csv") return "text/csv";
+  if (/\.md$/i.test(fileName) || cleanDeclared === "text/markdown") return "text/markdown";
+  if (/\.json$/i.test(fileName) || cleanDeclared === "application/json") return "application/json";
+  if (/\.txt$/i.test(fileName) || cleanDeclared === "text/plain") return "text/plain";
+  if (/\.mp3$/i.test(fileName) || cleanDeclared === "audio/mpeg") return "audio/mpeg";
+  if (cleanDeclared && cleanDeclared !== "application/octet-stream") return cleanDeclared;
+  return fallbackMime;
+}
+
+function defaultExtensionForMime(mime: string): string {
+  const map: Record<string, string> = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "text/plain": ".txt",
+    "text/csv": ".csv",
+    "text/markdown": ".md",
+    "application/json": ".json",
+    "video/mp4": ".mp4",
+    "video/quicktime": ".mov",
+    "video/webm": ".webm",
+    "audio/ogg": ".ogg",
+    "audio/mpeg": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/wav": ".wav"
+  };
+  return map[mime] || "";
+}
+
+async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(response.headers.get("Content-Length") || 0);
+  if (declared > maxBytes) throw new Error("Telegram file exceeds the 10 MB limit.");
+  if (!response.body) return new Uint8Array(await response.arrayBuffer());
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error("Telegram file exceeds the 10 MB limit.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
+async function downloadTelegramFile(env: Env, fileId: string, declaredSize?: number): Promise<{ bytes: Uint8Array; filePath: string }> {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is not configured.");
+  if (!/^[A-Za-z0-9_-]{8,200}$/.test(fileId)) throw new Error("Invalid Telegram file identifier.");
+  if (declaredSize && declaredSize > MAX_UPLOAD_BYTES) {
+    throw new Error(`File is ${formatBytes(declaredSize)}, which exceeds the 10 MB Worker limit.`);
+  }
+
+  const infoUrl = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`;
+  const infoRes = await fetch(infoUrl, { method: "GET", signal: AbortSignal.timeout(15000) });
+  if (!infoRes.ok) throw new Error(`Could not inspect Telegram file (HTTP ${infoRes.status}).`);
+  const info = await infoRes.json() as { ok?: boolean; result?: { file_path?: string; file_size?: number } };
+  const filePath = info.result?.file_path || "";
+  if (!info.ok || !filePath || filePath.includes("..") || /^https?:/i.test(filePath) || !/^[A-Za-z0-9_./-]{1,300}$/.test(filePath)) {
+    throw new Error("Telegram returned an invalid file path.");
+  }
+  if (info.result?.file_size && info.result.file_size > MAX_UPLOAD_BYTES) {
+    throw new Error(`File is ${formatBytes(info.result.file_size)}, which exceeds the 10 MB limit.`);
+  }
+
+  const cleanPath = filePath.replace(/^\/+/, "");
+  const fileUrl = `https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${cleanPath}`;
+  const fileRes = await fetch(fileUrl, { method: "GET", signal: AbortSignal.timeout(20000) });
+  if (!fileRes.ok) throw new Error(`Could not download Telegram file (HTTP ${fileRes.status}).`);
+  const bytes = await readBoundedBytes(fileRes, MAX_UPLOAD_BYTES);
+  return { bytes, filePath: cleanPath };
 }
 
 function parseMessage(text: string): ParsedCommand {
@@ -80,6 +255,232 @@ function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function extractTelegramAttachment(message: TelegramMessage): {
+  kind: "photo" | "document" | "video" | "audio" | "voice";
+  fileId: string;
+  fileSize?: number;
+  fileName?: string;
+  declaredMime?: string;
+  fallbackMime: string;
+} | null {
+  if (Array.isArray(message.photo) && message.photo.length) {
+    const sorted = [...message.photo].sort((a, b) => (b.file_size || 0) - (a.file_size || 0));
+    const preferred = sorted.find((p) => !p.file_size || p.file_size <= MAX_INLINE_MEDIA_BYTES) || sorted[sorted.length - 1];
+    if (preferred?.file_id) {
+      return {
+        kind: "photo",
+        fileId: preferred.file_id,
+        fileSize: preferred.file_size,
+        fileName: `telegram-photo-${Date.now()}.jpg`,
+        declaredMime: "image/jpeg",
+        fallbackMime: "image/jpeg"
+      };
+    }
+  }
+  if (message.document?.file_id) {
+    return {
+      kind: "document",
+      fileId: message.document.file_id,
+      fileSize: message.document.file_size,
+      fileName: message.document.file_name,
+      declaredMime: message.document.mime_type,
+      fallbackMime: "application/octet-stream"
+    };
+  }
+  if (message.video?.file_id) {
+    return {
+      kind: "video",
+      fileId: message.video.file_id,
+      fileSize: message.video.file_size,
+      fileName: message.video.file_name || `telegram-video-${Date.now()}.mp4`,
+      declaredMime: message.video.mime_type || "video/mp4",
+      fallbackMime: "video/mp4"
+    };
+  }
+  if (message.video_note?.file_id) {
+    return {
+      kind: "video",
+      fileId: message.video_note.file_id,
+      fileSize: message.video_note.file_size,
+      fileName: `telegram-videonote-${Date.now()}.mp4`,
+      declaredMime: "video/mp4",
+      fallbackMime: "video/mp4"
+    };
+  }
+  if (message.voice?.file_id) {
+    return {
+      kind: "voice",
+      fileId: message.voice.file_id,
+      fileSize: message.voice.file_size,
+      fileName: `telegram-voice-${Date.now()}.ogg`,
+      declaredMime: message.voice.mime_type || "audio/ogg",
+      fallbackMime: "audio/ogg"
+    };
+  }
+  if (message.audio?.file_id) {
+    return {
+      kind: "audio",
+      fileId: message.audio.file_id,
+      fileSize: message.audio.file_size,
+      fileName: message.audio.file_name || `telegram-audio-${Date.now()}.mp3`,
+      declaredMime: message.audio.mime_type || "audio/mpeg",
+      fallbackMime: "audio/mpeg"
+    };
+  }
+  return null;
+}
+
+async function handleMediaMessage(env: Env, message: TelegramMessage): Promise<{ text: string; inlineKeyboard?: ReturnType<typeof buildTelegramDecisionKeyboard> }> {
+  const attachment = extractTelegramAttachment(message);
+  if (!attachment) {
+    return { text: "Unsupported Telegram message type. Send text, commands, photos, PDFs, DOCX, TXT, voice/audio notes, or videos." };
+  }
+
+  const caption = (message.caption || "").trim().slice(0, 3000);
+  const parsedCaption = caption ? parseMessage(caption) : null;
+  const mode: AgentMode = parsedCaption?.kind === "agent" ? parsedCaption.mode : "career";
+
+  let downloaded: { bytes: Uint8Array; filePath: string };
+  try {
+    downloaded = await downloadTelegramFile(env, attachment.fileId, attachment.fileSize);
+  } catch (error) {
+    return { text: `⚠️ Could not fetch Telegram attachment: ${error instanceof Error ? error.message : "download failed"}` };
+  }
+
+  const pathBaseName = downloaded.filePath.split("/").pop() || "";
+  const rawName = (attachment.fileName || pathBaseName || `telegram-${attachment.kind}`).trim();
+  const mimeType = inferMimeType(attachment.declaredMime, rawName, downloaded.bytes, attachment.fallbackMime);
+  const ext = defaultExtensionForMime(mimeType);
+  const fileName = rawName.includes(".") || !ext ? rawName.slice(0, 180) : `${rawName.slice(0, 165)}${ext}`;
+  const category = inferDocumentCategory(caption, fileName);
+
+  // Archive to Google Drive when configured (never fail the whole message if Drive isn't configured yet)
+  let driveStatus = "";
+  if (isGoogleDriveConfigured(env)) {
+    try {
+      const savedDoc = await saveDocumentFromBytes(env, {
+        name: fileName,
+        contentType: mimeType,
+        bytes: downloaded.bytes,
+        category
+      });
+      driveStatus = `📁 Saved to Google Drive: Personal Agent/${folderNameForCategory(savedDoc.category)}/${savedDoc.name} (ID: ${savedDoc.id.slice(0, 8)}, ${formatBytes(savedDoc.size)})`;
+    } catch (error) {
+      driveStatus = `⚠️ File not archived to Google Drive: ${error instanceof Error ? error.message : "upload skipped"}`;
+    }
+  } else {
+    driveStatus = "ℹ️ Google Drive is not configured yet (file processed directly; add Drive OAuth secrets to archive uploads).";
+  }
+
+  // Handle /remember <fact> with an attached file/image
+  if (parsedCaption?.kind === "remember" && parsedCaption.content) {
+    const rememberRes = await handleCommand(env, parsedCaption);
+    return { text: `${driveStatus}\n\n${rememberRes.text}`.slice(0, 3900) };
+  }
+
+  // Extract readable / OCR / transcribed content safely
+  let extractedContent = "";
+  let extractionNote = "";
+
+  if (TEXT_EXTRACTABLE_MIMES.has(mimeType)) {
+    try {
+      const res = await extractDocumentTextFromBytes(mimeType, downloaded.bytes);
+      extractedContent = res.text;
+      extractionNote = `Extracted ${res.text.length} chars${res.pages ? ` (${res.pages} page${res.pages === 1 ? "" : "s"})` : ""}${res.truncated ? " [truncated]" : ""}.`;
+    } catch (error) {
+      // Fallback for scanned PDFs: try multimodal Gemini OCR if <= 4 MB
+      if (mimeType === "application/pdf" && downloaded.bytes.byteLength <= MAX_INLINE_MEDIA_BYTES) {
+        try {
+          const ocr = await analyzeMultimodalMedia(env, {
+            bytes: downloaded.bytes,
+            mimeType: "application/pdf",
+            prompt: caption || "Extract all readable text, job/client requirements, pricing, dates, and contact information from this PDF."
+          });
+          extractedContent = ocr.text;
+          extractionNote = `Scanned PDF analyzed via ${ocr.provider} (${ocr.model}).`;
+        } catch (ocrErr) {
+          extractionNote = `PDF text extraction could not read scanned pages: ${ocrErr instanceof Error ? ocrErr.message : error instanceof Error ? error.message : "no selectable text"}`;
+        }
+      } else {
+        extractionNote = `Document text extraction failed: ${error instanceof Error ? error.message : "unsupported content"}`;
+      }
+    }
+  } else if (mimeType === "image/png" || mimeType === "image/jpeg" || mimeType === "image/webp") {
+    if (downloaded.bytes.byteLength <= MAX_INLINE_MEDIA_BYTES) {
+      try {
+        const vision = await analyzeImage(env, {
+          bytes: downloaded.bytes,
+          mimeType,
+          prompt: caption || "Extract all readable text, job/client details, pricing, technical requirements, and summarize what this image shows accurately."
+        });
+        extractedContent = vision.text;
+        extractionNote = `Image analyzed via ${vision.provider} (${vision.model}).`;
+      } catch (error) {
+        extractionNote = `Image AI analysis failed: ${error instanceof Error ? error.message : "vision provider unavailable"}`;
+      }
+    } else {
+      extractionNote = `Image is ${formatBytes(downloaded.bytes.byteLength)} (over 4 MB inline AI limit).`;
+    }
+  } else if (MULTIMODAL_MIMES.has(mimeType as SupportedMediaMime)) {
+    if (downloaded.bytes.byteLength <= MAX_INLINE_MEDIA_BYTES) {
+      try {
+        const mediaRes = await analyzeMultimodalMedia(env, {
+          bytes: downloaded.bytes,
+          mimeType: mimeType as SupportedMediaMime,
+          prompt: caption || "Transcribe or extract all important spoken, visual, job, client, budget, and action items from this media accurately."
+        });
+        extractedContent = mediaRes.text;
+        extractionNote = `Media analyzed via ${mediaRes.provider} (${mediaRes.model}).`;
+      } catch (error) {
+        extractionNote = `Media AI analysis unavailable: ${error instanceof Error ? error.message : "no multimodal provider configured"}`;
+      }
+    } else {
+      extractionNote = `Media file (${formatBytes(downloaded.bytes.byteLength)}) exceeds the 4 MB inline AI limit.`;
+    }
+  } else {
+    extractionNote = `Received file type ${mimeType} (${formatBytes(downloaded.bytes.byteLength)}). Inline AI reading supports PDF, DOCX, TXT/CSV/JSON/MD, PNG/JPEG/WebP, audio, and video up to 4 MB.`;
+  }
+
+  const extraContext = [
+    `Uploaded Telegram ${attachment.kind}: ${fileName} (${mimeType}, ${formatBytes(downloaded.bytes.byteLength)})`,
+    driveStatus,
+    extractionNote ? `Extraction note: ${extractionNote}` : "",
+    extractedContent ? `\nExtracted content:\n${extractedContent.slice(0, 8000)}` : ""
+  ].filter(Boolean).join("\n");
+
+  const instruction = caption
+    ? `The owner sent this file/media with message:\n"${caption}"\n\nUse the extracted attachment content (if available) plus approved profile/memory to respond helpfully, evaluate fit/pricing/risks if it's job or client related, and suggest next safe actions. Do not send anything externally.`
+    : "The owner uploaded this file/media via Telegram without a caption. Summarize the key facts found, highlight any job/client opportunity fit, pricing/scam flags, or CV/document action items, and suggest what to do next.";
+
+  const agentResponse = await runAgent(env, mode, instruction, {
+    notifyOwner: false,
+    markOpportunitiesReviewed: false,
+    channel: "telegram",
+    userTurn: `[Uploaded ${attachment.kind}: ${fileName} (${mimeType})]${caption ? ` ${caption}` : ""}`.slice(0, 1200),
+    extraContext
+  });
+
+  if (agentResponse.provider === "deterministic-fallback") {
+    return {
+      text: [
+        driveStatus,
+        extractionNote,
+        extractedContent ? `\nExtracted preview:\n${extractedContent.slice(0, 1800)}` : "",
+        `\n${agentResponse.text}`
+      ].filter(Boolean).join("\n").slice(0, 3900)
+    };
+  }
+
+  return {
+    text: [
+      driveStatus,
+      extractionNote ? `🔍 ${extractionNote}` : "",
+      "",
+      agentResponse.text
+    ].filter((line) => line !== undefined && line !== "").join("\n").slice(0, 3900)
+  };
 }
 
 export async function handleCallbackAction(
@@ -191,7 +592,7 @@ async function handleCommand(env: Env, input: ParsedCommand): Promise<{ text: st
         "/reset — clear shared short-term working memory (keeps permanent memories & persona)",
         "/drive [organize] — list Drive category folders or sort existing files",
         "/inbox [sync|query] — run tracked-thread/job-alert sync or read recent Gmail messages",
-        "Plain messages share short-term working memory across both Telegram and Dashboard and continuously refine the agent's understanding of you."
+        "You can also upload images, PDFs, DOCX, TXT, voice/audio notes, or videos directly here (up to 10 MB saved to Google Drive; files <= 4 MB analyzed by AI/OCR)."
       ].join("\n")
     };
   }
@@ -280,7 +681,7 @@ async function handleCommand(env: Env, input: ParsedCommand): Promise<{ text: st
       return { text: `Google Drive organized (${summary.total} file(s)): ${summary.moved} moved into category folders, ${summary.alreadyOrganized} already organized.` };
     }
     const docs = await listDocuments(env);
-    if (!docs.length) return { text: "No documents uploaded yet. Upload PDF, DOCX, or TXT files from the dashboard Documents tab." };
+    if (!docs.length) return { text: "No documents uploaded yet. Upload files here in Telegram or from the dashboard Documents tab." };
     const lines = docs.slice(0, 20).map((doc, idx) => `${idx + 1}. ${doc.name}\n   Folder: Personal Agent/${folderNameForCategory(doc.category)} (${formatBytes(doc.size)})`);
     return { text: `Google Drive documents (${docs.length}):\n${lines.join("\n")}\n\nTip: run /drive organize to sort any older files into category subfolders.`.slice(0, 3900) };
   }
@@ -320,8 +721,11 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
   if (!Number.isSafeInteger(update?.update_id)) return Response.json({ ok: true, ignored: true });
 
   const isCallback = Boolean(update.callback_query?.id && typeof update.callback_query.data === "string");
-  const isTextMessage = Boolean(update.message && typeof update.message.text === "string" && update.message.text.length <= 3500 && (typeof update.message.chat?.id === "string" || typeof update.message.chat?.id === "number"));
-  if (!isCallback && !isTextMessage) return Response.json({ ok: true, ignored: true });
+  const hasChatId = Boolean(update.message && (typeof update.message.chat?.id === "string" || typeof update.message.chat?.id === "number"));
+  const isTextMessage = Boolean(hasChatId && typeof update.message?.text === "string" && update.message.text.length <= 3500);
+  const mediaAttachment = hasChatId && update.message ? extractTelegramAttachment(update.message) : null;
+  const isMediaMessage = Boolean(mediaAttachment);
+  if (!isCallback && !isTextMessage && !isMediaMessage) return Response.json({ ok: true, ignored: true });
 
   const chatId = isCallback
     ? (update.callback_query?.message?.chat?.id ?? update.callback_query?.from?.id)
@@ -340,6 +744,11 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       await answerTelegramCallback(env, update.callback_query.id, outcome.toast);
       await sendTelegramMessage(env, env.TELEGRAM_CHAT_ID, outcome.message.slice(0, 3900), {
         inlineKeyboard: outcome.inlineKeyboard
+      });
+    } else if (isMediaMessage && update.message) {
+      const reply = await handleMediaMessage(env, update.message);
+      await sendTelegramMessage(env, env.TELEGRAM_CHAT_ID, reply.text.slice(0, 3900), {
+        inlineKeyboard: reply.inlineKeyboard
       });
     } else if (update.message?.text) {
       const input = parseMessage(update.message.text);

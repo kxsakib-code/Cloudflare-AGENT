@@ -2,38 +2,34 @@
 
 Start with the [User Manual](USER_MANUAL.md) for operation. For deployment, follow the printable [Complete Deployment Guide](Personal-Agent-Deployment-Manual.pdf) or its Markdown source [DEPLOYMENT.md](DEPLOYMENT.md); rebuild the PDF after editing the source with `npm run manual:pdf`. See [Architecture](ARCHITECTURE.md) before changing modules, storage, security, or provider routing, and [Connector Policy](CONNECTOR_POLICY.md) for intake governance.
 
-Standalone Cloudflare Worker application for personal job-search, client-acquisition, AI-solution, and outsourcing-business support.
+Standalone Cloudflare Worker application (`cloudflare-agent`) for personal job-search, client-acquisition, AI-solution, and outsourcing-business support.
 
 This is a separate project from FUGLU COLLECTION. It has its own Worker, configuration, secrets, storage, deployment, and Git repository. FUGLU is referenced only as an external portfolio case study and is not imported or modified by this project.
 
 ## What is included
 
-- Cloudflare Worker API
-- Durable Object memory/profile store
-- Private R2 document storage for CVs, certificates, and portfolio files
-- Cloudflare Workers AI primary provider
-- Two configurable OpenAI-compatible fallback provider slots
-- Configurable public RSS/Atom job-feed ingestion
-- Optional paid provider fallback with an explicit enable flag
-- Three scheduled runs per day
-- Owner-only two-way Telegram chat and Telegram notification adapter
-- Owner-approved Resend email sending with optional uploaded CV/certificate attachments
-- WhatsApp Cloud API notification adapter
-- Structured proposal / statement-of-work drafting and bounded DOCX export
-- Truth-limited portfolio case-study drafts and owner-reviewed DOCX export
-- Authenticated memory approval, document inspection, and application stage management in the phone dashboard
-- Bounded privacy-safe operational audit events and a readiness health check
-- Customer/job/client opportunity data types
-- Career and outsourcing profile defaults
-- Safe deterministic fallback responses
-- Git-friendly configuration with no secrets committed
+- Cloudflare Worker API (`cloudflare-agent`)
+- SQLite-backed Durable Object store (`PersonalAgentState`) for profile, 3-tier memory, persona, pipeline, jobs, and diagnostics
+- Google Drive API v3 document storage (`drive.file` scope) accepting PDF, DOCX, TXT/CSV/MD/JSON, images, audio, and video (up to 10 MB) with automatic `Personal Agent/` category folders (`01`–`05`) and Durable Object folder-ID caching (zero R2 / zero Cloudflare storage billing required)
+- Cloudflare Workers AI primary provider (`8B` fast + `70B` reasoning) with `REASONING_PREFER_EXTERNAL` option
+- Two configurable OpenAI-compatible free fallback slots (`FREE_FALLBACK_A_*`, `FREE_FALLBACK_B_*`, e.g., Google AI Studio Gemini) plus optional paid failover (`PAID_FAILOVER_ENABLED=false`)
+- Multimodal Vision, Audio & Scanned-PDF analysis (`POST /api/vision/analyze` and Telegram uploads): automatically reuses enabled `VISION_PROVIDER_*` and `FREE_FALLBACK_A/B_*` (Gemini native `inline_data` up to 4 MB), with Workers AI Vision (`@cf/meta/llama-3.2-11b-vision-instruct`) and Whisper (`@cf/openai/whisper`) fallback up to 1.5 MB
+- Configurable public RSS/Atom feeds (`PUBLIC_JOB_FEEDS`) plus free Open Job APIs (`OPEN_JOB_APIS_ENABLED`: RemoteOK, Remotive, Arbeitnow) and deterministic `-15%` floor pre-filtering
+- Agent 2 laptop companion ingestion & 24-hour Dead-Man's Switch (`POST /api/opportunities/batch`, `GET/POST /api/companion/heartbeat`, `scripts/feed-opportunity.mjs`)
+- Three scheduled runs per day (`0 2`, `0 8`, `0 14` UTC)
+- Owner-only two-way Telegram bot (`/api/telegram/webhook`) supporting **multimedia uploads** (photos, PDFs, DOCX, TXT/CSV/MD/JSON, voice/audio notes, videos), 1-tap inline approval cards, `/drafts`, `/approve`, `/reject`, `/inbox sync`, `/remember`, and shared 30-turn working memory
+- Two-way Gmail integration (`GMAIL_ENABLED`: MIME email send with Drive attachments, `In-Reply-To`/`References` thread correlation, unread job-alert/reply watcher, `GET /api/gmail/messages`, `POST /api/gmail/sync`) plus optional Resend outbound fallback (`EMAIL_ENABLED`)
+- Structured proposal/SOW drafting, portfolio case-study drafting, and bounded DOCX + pure-TypeScript PDF 1.4 exports
+- Phone-friendly authenticated 7-tab dashboard (`/dashboard`) with inline Persona editor, encrypted AES-256-GCM backup/restore UI, and `/health` readiness check
+- *Deferred to next version:* WhatsApp client channel & Voice/Telephony integration (architectural specs preserved in `ARCHITECTURE.md`)
 
-Scheduled automation is disabled by default. It does not scrape or automate portals that have not been connected through an approved API or an explicitly permitted browser workflow. Local checks do not constitute live production certification.
+Scheduled automation is disabled by default (`AGENT_ENABLED="false"`). It does not scrape or automate gated portals without an approved API or explicitly permitted user companion workflow. Local checks do not constitute live production certification.
 
 ## Requirements
 
 - Node.js 22.19+
-- A Cloudflare account
+- A Cloudflare account (free Workers tier supported)
+- Google Cloud OAuth credentials for Drive (and optionally Gmail) + Telegram bot credentials
 - Wrangler CLI
 
 ## Install and run locally
@@ -41,82 +37,65 @@ Scheduled automation is disabled by default. It does not scrape or automate port
 ```bash
 npm install
 cp .dev.vars.example .dev.vars
-npm run verify
+npm test
+npm run typecheck
+npx wrangler deploy --dry-run
 npm run dev
 ```
 
-`npm run verify` is the one-command local release preflight: tests, TypeScript, production Wrangler bundle dry-run, production dependency audit, and whitespace checks. Run it twice before pushing. A successful preflight is not a live Cloudflare deployment test.
+`npm run dev` uses `wrangler.local.jsonc` and does not bind remote Workers AI, so the dashboard and local Durable Object simulator can start without a Cloudflare login. AI drafts use a configured fallback provider or the deterministic unavailable response. `wrangler.jsonc` remains the production configuration and includes Workers AI; `npm run deploy` uses that production file.
 
-`npm run dev` uses `wrangler.local.jsonc` and does not bind remote Workers AI, so the dashboard and local Durable Object/R2 simulators can start without a Cloudflare login. AI drafts use a configured fallback provider or the deterministic unavailable response. `wrangler.jsonc` remains the production configuration and includes Workers AI; the normal `npm run deploy` command uses that production file.
+Communication defaults: Telegram is strictly the owner-only two-way command and alert cockpit (secret-protected webhook + numeric `TELEGRAM_CHAT_ID` allowlist); the dashboard is the web control panel. Outbound client/employer emails use Gmail API (or Resend fallback) and are **never** sent until the owner explicitly approves the saved draft in Telegram or the dashboard.
 
-Communication defaults: Telegram is the agent-to-owner chat (secret-protected webhook, configured private chat allowlist); the dashboard is the fallback. Resend is the optional reviewed outbound email adapter. Employer/client emails are never sent until the owner explicitly approves the saved draft in the dashboard. WhatsApp is currently outbound owner notifications only.
+The local preview/API starts on `http://localhost:8787` (or fallback preview on port `3000` if `workerd` cannot run in the local container).
 
-For a real Cloudflare deployment, create the private R2 bucket once:
-
-```bash
-npx wrangler r2 bucket create sakib-personal-agent-assets
-```
-
-The local API is available at `http://localhost:8787`.
-
-The phone-friendly dashboard is available at `http://localhost:8787/dashboard` and, after deployment, at `/dashboard` on the Worker URL. Sign in with `ADMIN_TOKEN`; the dashboard receives an eight-hour signed, `HttpOnly`, `Secure`, `SameSite=Strict` session cookie. The dashboard does not persist the admin token in browser storage. API bearer authentication remains available for scripts and must be sent over HTTPS in production.
+The phone-friendly dashboard is available at `/dashboard` on the Worker URL. Sign in with `ADMIN_TOKEN`; the dashboard receives an eight-hour signed, `HttpOnly`, `Secure`, `SameSite=Strict` session cookie and never persists the admin token in browser storage. API bearer authentication remains available for scripts (`scripts/feed-opportunity.mjs`) over HTTPS.
 
 ## API examples
 
 Health check:
 
 ```bash
-curl http://localhost:8787/health
+curl https://cloudflare-agent.<your-subdomain>.workers.dev/health
 ```
 
 Read profile:
 
 ```bash
-curl http://localhost:8787/api/profile \
-  -H 'Authorization: Bearer change-this-for-local-development'
+curl https://cloudflare-agent.<your-subdomain>.workers.dev/api/profile \
+  -H 'Authorization: Bearer <ADMIN_TOKEN>'
 ```
 
 Add a memory:
 
 ```bash
-curl -X POST http://localhost:8787/api/memory \
-  -H 'Authorization: Bearer change-this-for-local-development' \
+curl -X POST https://cloudflare-agent.<your-subdomain>.workers.dev/api/memory \
+  -H 'Authorization: Bearer <ADMIN_TOKEN>' \
   -H 'Content-Type: application/json' \
   -d '{"category":"career_preferences","content":"Prioritize Dhaka and remote international opportunities."}'
 ```
 
-Track an opportunity and create an application draft:
+Upload a private resume or certificate to Google Drive:
 
 ```bash
-curl -X POST http://localhost:8787/api/applications \
-  -H 'Authorization: Bearer change-this-for-local-development' \
-  -H 'Content-Type: application/json' \
-  -d '{"opportunityId":"OPPORTUNITY_ID"}'
-```
-
-Listings from portals without an approved integration can be entered in the dashboard under Opportunities. This user-assisted intake records a listing and link only; it does not scrape gated pages or send messages.
-
-```bash
-curl -X POST http://localhost:8787/api/applications/draft \
-  -H 'Authorization: Bearer change-this-for-local-development' \
-  -H 'Content-Type: application/json' \
-  -d '{"opportunityId":"OPPORTUNITY_ID"}'
-```
-
-Upload a private resume or certificate:
-
-```bash
-curl -X POST http://localhost:8787/api/documents \
-  -H 'Authorization: Bearer change-this-for-local-development' \
+curl -X POST https://cloudflare-agent.<your-subdomain>.workers.dev/api/documents \
+  -H 'Authorization: Bearer <ADMIN_TOKEN>' \
   -F 'category=resume' \
   -F 'file=@Resume.pdf'
+```
+
+Sync Gmail replies and job alerts:
+
+```bash
+curl -X POST https://cloudflare-agent.<your-subdomain>.workers.dev/api/gmail/sync \
+  -H 'Authorization: Bearer <ADMIN_TOKEN>'
 ```
 
 Run the assistant:
 
 ```bash
-curl -X POST http://localhost:8787/api/agent/run \
-  -H 'Authorization: Bearer change-this-for-local-development' \
+curl -X POST https://cloudflare-agent.<your-subdomain>.workers.dev/api/agent/run \
+  -H 'Authorization: Bearer <ADMIN_TOKEN>' \
   -H 'Content-Type: application/json' \
   -d '{"mode":"career","instruction":"Find and rank suitable opportunities."}'
 ```
@@ -129,17 +108,30 @@ Authenticate once:
 npx wrangler login
 ```
 
-Add secrets without committing them:
+Set secrets without committing them:
 
 ```bash
-npx wrangler secret put FREE_FALLBACK_A_API_KEY
-npx wrangler secret put FREE_FALLBACK_B_API_KEY
-npx wrangler secret put PAID_PROVIDER_API_KEY
+# Required baseline
+npx wrangler secret put ADMIN_TOKEN
+
+# Google Drive document storage (required for file uploads/attachments)
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put GOOGLE_REFRESH_TOKEN
+# Optional separate Gmail refresh token if Drive and Gmail tokens differ:
+# npx wrangler secret put GMAIL_REFRESH_TOKEN
+
+# Telegram owner cockpit (strongly recommended)
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_CHAT_ID
-npx wrangler secret put WHATSAPP_ACCESS_TOKEN
-npx wrangler secret put WHATSAPP_PHONE_NUMBER_ID
-npx wrangler secret put ADMIN_TOKEN
+npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
+
+# Optional Free External AI / Vision (e.g. Google AI Studio Gemini)
+npx wrangler secret put FREE_FALLBACK_A_API_KEY
+npx wrangler secret put VISION_PROVIDER_API_KEY
+
+# Optional Resend email fallback (only if not using Gmail send)
+# npx wrangler secret put RESEND_API_KEY
 ```
 
 Deploy:
@@ -149,67 +141,47 @@ npm run ci:check
 npm run deploy
 ```
 
-GitHub Actions runs tests, typecheck, production dependency audit, and Wrangler dry-run for pushes and pull requests to `main`. It does not deploy or require Cloudflare credentials. For rollback, use the Cloudflare Workers dashboard's Versions and Deployments view to restore the last known-good version, then check `/health` and sign-in. Do not roll back across an incompatible Durable Object storage migration without reviewing the migration first.
+GitHub Actions (`.github/workflows/ci.yml`) runs tests, typecheck, production dependency audit, and Wrangler dry-run for pushes and pull requests to `main`. It does not deploy or require Cloudflare credentials. For rollback, use the Cloudflare Workers dashboard's Versions and Deployments view to restore the last known-good version, then check `/health` and sign-in. Do not roll back across an incompatible Durable Object storage migration without reviewing the migration first.
 
 ## Provider configuration
 
-Cloudflare Workers AI is the primary provider through the `AI` binding. The router reserves a conservative estimated-neuron amount in the Durable Object before each call, switches away before the configured threshold, and also switches on quota, capacity, timeout, or provider errors. Actual neuron usage should be reconciled later when the provider exposes it.
+Cloudflare Workers AI is the primary provider through the `AI` binding (`8B` fast for general drafting, `70B` for heavy reasoning). The router reserves a conservative estimated-neuron amount in the Durable Object before each call, switches away before `CLOUDFLARE_SWITCH_THRESHOLD`, and also switches on quota, capacity, timeout, or provider errors.
 
-Fallback slots are configured with Worker variables:
+Fallback slots and Vision are configured with Worker variables in `wrangler.jsonc`:
 
 ```text
 FREE_FALLBACK_A_ENABLED=true
-FREE_FALLBACK_A_BASE_URL=https://provider.example/v1
-FREE_FALLBACK_A_MODEL=provider-free-model
+FREE_FALLBACK_A_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+FREE_FALLBACK_A_MODEL=gemini-2.5-flash
 
-FREE_FALLBACK_B_ENABLED=false
-FREE_FALLBACK_B_BASE_URL=https://provider.example/v1
-FREE_FALLBACK_B_MODEL=provider-free-model
+VISION_PROVIDER_ENABLED=true
+VISION_PROVIDER_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+VISION_PROVIDER_MODEL=gemini-2.5-flash
 
 PAID_FAILOVER_ENABLED=false
-PAID_PROVIDER_BASE_URL=https://provider.example/v1
-PAID_PROVIDER_MODEL=provider-paid-model
 ```
 
-The two fallback slots are intentionally generic. They can be assigned to Gemini, FreeAI, OpenRouter, or another compatible provider without changing agent code.
-For Gemini, use its OpenAI-compatible endpoint as the slot base URL and set the matching model/key in that slot. Do not set a separate `GEMINI_FREE_API_KEY`; the slot key is the one actually consumed by the router. Provider compatibility and free-tier quotas must be verified with the provider before production use.
-
-WhatsApp's Graph API version is configurable with `WHATSAPP_GRAPH_API_VERSION`; the project default is `v27.0` based on Meta's published Graph API version list as checked 2026-12-23. Recheck the [Meta version schedule](https://developers.facebook.com/docs/graph-api/changelog/versions/) before upgrades.
+The two fallback slots are generic OpenAI-compatible endpoints (Gemini, OpenRouter, etc.). Never commit API keys in `wrangler.jsonc`—set `FREE_FALLBACK_A_API_KEY`, `FREE_FALLBACK_B_API_KEY`, `VISION_PROVIDER_API_KEY`, and `PAID_PROVIDER_API_KEY` via `wrangler secret put`.
 
 ## Scheduled work
 
-The Worker has three UTC cron triggers, but `AGENT_ENABLED` defaults to `false`. After live smoke tests, deliberately set it to `true` if desired. The scheduled handler checks configured feeds first and skips the AI call when they return no new opportunities, reducing idle usage; when feeds return new items, it asks the model for a safe ranked plan. This is activity-sensitive feed processing, not full-market awareness. The schedule does not require dashboard visits.
+The Worker has three UTC cron triggers (`0 2`, `0 8`, `0 14` UTC -> 08:00, 14:00, 20:00 `Asia/Dhaka`), with `AGENT_ENABLED="false"` by default. After live smoke tests, set `AGENT_ENABLED="true"` in `wrangler.jsonc` and redeploy. When enabled, scheduled runs:
 
-The agent should later receive portal connectors one at a time. Each connector must have a clear permission model, rate limit, and test suite. CAPTCHA and MFA are stop conditions; the system must not bypass them.
-
-To enable approved public feeds, set `PUBLIC_JOB_FEEDS` to a comma-separated list of RSS or Atom URLs in Wrangler variables. The connector only fetches HTTPS URLs, limits itself to five feeds, applies an eight-second timeout and 256 KiB body cap per feed, and parses at most 50 entries from each. Do not add a feed until its access rules permit your intended use.
+1. Check due application follow-ups and companion 24-hour Dead-Man's Switch health.
+2. Fetch approved RSS feeds (`PUBLIC_JOB_FEEDS`) and Open Job APIs (`OPEN_JOB_APIS_ENABLED="true"`), pre-filtering out leads `>15%` below BDT minimums or scam/expired listings.
+3. Poll Gmail unread job alerts and replies on tracked outbound threads (`GMAIL_ENABLED="true"`).
+4. Rank pending high-fit opportunities, draft tailored application/proposal materials for top matches (`score >= 65`), and push 1-tap owner approval cards to Telegram.
 
 ## Current safety defaults
 
-- Paid failover is disabled.
-- Destructive business actions require a future approval workflow.
-- Provider API keys are server-side secrets.
-- No arbitrary browsing or mass outreach is implemented by default.
-- The deterministic fallback never invents a job, client, salary, or employer response.
-- Dashboard sessions expire after eight hours; cross-origin mutations are rejected.
-- Authenticated data export and explicit full-data deletion are available from the dashboard.
-- Uploaded documents can be downloaded through authenticated attachment-only URLs.
-- Text extraction is user-triggered and capped (PDF up to 60 pages, 30,000 output characters; DOCX main XML capped at 2 MiB). Extracted content is returned for review and is not automatically persisted as memory. Scanned-image OCR is not included; a PDF with no selectable text is reported clearly instead of appearing to extract successfully.
-- Outbound Telegram/WhatsApp sends transition through a durable `sending` claim to reduce duplicate sends.
-- Short contract/client leads with an explicitly entered BDT value and duration are compared to the 50,000 BDT/14-day floor; unknown currency conversion is flagged for manual review, never guessed.
+- `REQUIRE_AUTH="true"` fail-closed on dashboard and all `/api/*` routes.
+- `AGENT_ENABLED="false"` and `PAID_FAILOVER_ENABLED="false"` by default.
+- No autonomous client/employer message sending or offer acceptance; every outbound communication requires explicit owner approval.
+- Provider API keys, OAuth client secrets, and tokens are server-side secrets only.
+- Dashboard DOM rendering uses `.textContent` / `.value` strictly (zero `innerHTML`).
+- Public feed and external provider URLs reject private/loopback/link-local hosts and non-HTTPS URLs.
+- Encrypted state backups (AES-256-GCM + PBKDF2-SHA256 at 100,000 iterations) cover profile, memory, personaSummary, opportunities, applications, communications, services, negotiation policy, and retention policy; Google Drive document bytes remain separate in your Google Drive.
 
-## Production deployment checklist
+## Remaining owner setup steps
 
-1. Create a dedicated Cloudflare account/project and R2 bucket; review the account's current Workers, Workers AI, Durable Objects, and R2 quotas/prices before enabling scheduled work or paid fallback.
-2. Set strong random `ADMIN_TOKEN` and provider/messaging secrets with Wrangler secrets; never use `.dev.vars.example` values in production.
-3. Set permitted feed URLs; empty feeds intentionally make scheduled runs no-op. Do not enable scraping or portal connectors without checking their current terms and APIs.
-4. Run `npm test`, `npm run typecheck`, and `npx wrangler deploy --dry-run`, then deploy from a protected Git branch.
-5. Complete live smoke tests in `USER_MANUAL.md`: session sign-in/out, upload/list/delete, export, deletion on test data, provider failure/fallback, cron invocation, and Telegram/WhatsApp delivery to a test recipient.
-6. Configure Cloudflare Workers spending limits/alerts and check logs/usage after the first day. Paid AI fallback remains disabled unless explicitly enabled and capped.
-7. Keep a tested backup/export outside the Worker before migrations or deletion tests. Store exports encrypted and delete them when no longer needed.
-
-The repository currently passes local tests/typecheck/dry-run only. Production is not certified until the account-specific checklist above is completed. This project declares a SQLite-backed Durable Object, which Cloudflare currently makes available on Workers Free; the legacy key-value-backed Durable Object is not available for new free-plan namespaces. Cloudflare currently publishes Workers Free at 100,000 requests/day and 10 ms CPU per HTTP and Cron invocation; Workers Paid starts at a $5/month account minimum. Workers AI currently includes 10,000 neurons/day at no charge, with overage unavailable on Workers Free and charged on Workers Paid. The application switches at a conservative estimated 8,000 neurons, but its request estimate is not exact provider metering. PDF extraction can exceed the Free CPU allowance for complex files; validate with real resumes and budget for Workers Paid if this occurs. R2 storage/operations, any external API, and account-specific limits still need review. Verify current values for the target account before relying on a zero-cost deployment. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/), [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/), and [Durable Object migration guidance](https://developers.cloudflare.com/changelog/post/2026-07-09-restrict-new-kv-backed-namespaces/).
-
-## Remaining deployment work
-
-Before relying on the system, complete the account-dependent checklist in `USER_MANUAL.md` and the runbook in `DEPLOYMENT.md`: configure credentials, register/test the Telegram webhook, review the current terms for each feed/provider, test model failover and owner notifications with your own accounts, confirm account limits/cost controls, and rehearse export/recovery. Reviewed outbound email is implemented but remains disabled until configured and tested; inbound WhatsApp/email and voice are not implemented. Encrypted state backup/restore and a bounded resumable agent-job queue are implemented locally; R2 document bytes are excluded from encrypted state backups and must be backed up separately. FUGLU remains only an external portfolio item.
+Before relying on the system in production, configure your runtime secrets (`ADMIN_TOKEN`, Google Drive/Gmail OAuth, Telegram bot, optional Gemini API key), register the Telegram webhook, verify `/health`, sign in to `/dashboard`, rehearse document upload/extract/delete and encrypted backup/restore on test data, and then enable `OPEN_JOB_APIS_ENABLED`, `GMAIL_ENABLED`, and `AGENT_ENABLED` one step at a time. See `DEPLOYMENT.md` and `USER_MANUAL.md` for complete step-by-step instructions.

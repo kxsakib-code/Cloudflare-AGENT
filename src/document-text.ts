@@ -7,6 +7,7 @@ import { getDriveFile } from "./google-drive";
 const MAX_EXTRACTED_CHARS = 30000;
 const MAX_PDF_PAGES = 60;
 const MAX_DOCX_XML_BYTES = 2 * 1024 * 1024;
+const TEXT_TYPES = new Set(["text/plain", "text/csv", "text/markdown", "application/json"]);
 
 function decodeXml(value: string): string {
   return value
@@ -31,31 +32,38 @@ export function extractDocxText(data: Uint8Array): { text: string; truncated: bo
   return { text: text.slice(0, MAX_EXTRACTED_CHARS), truncated: text.length > MAX_EXTRACTED_CHARS };
 }
 
+export async function extractDocumentTextFromBytes(
+  contentType: string,
+  bytes: Uint8Array
+): Promise<{ text: string; truncated: boolean; pages?: number }> {
+  if (TEXT_TYPES.has(contentType)) {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
+    return { text: text.slice(0, MAX_EXTRACTED_CHARS), truncated: text.length > MAX_EXTRACTED_CHARS };
+  }
+  if (contentType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+    return extractDocxText(bytes);
+  }
+  if (contentType === "application/pdf") {
+    const pdf = await getDocumentProxy(bytes);
+    try {
+      const pages = Math.min(pdf.numPages, MAX_PDF_PAGES);
+      const result = await extractText(pdf, { mergePages: true, pages: Array.from({ length: pages }, (_, index) => index + 1) });
+      const normalized = result.text.trim();
+      if (!normalized) throw new Error("No selectable text was found. This may be a scanned PDF.");
+      return { text: normalized.slice(0, MAX_EXTRACTED_CHARS), truncated: result.totalPages > pages || normalized.length > MAX_EXTRACTED_CHARS, pages: result.totalPages };
+    } catch (error) {
+      throw new Error(`PDF text extraction failed: ${error instanceof Error ? error.message.slice(0, 180) : "invalid PDF"}`);
+    }
+  }
+  throw new Error("unsupported document type");
+}
+
 export async function extractDocumentText(env: Env, id: string): Promise<{ id: string; name: string; text: string; truncated: boolean; pages?: number }> {
   const document = (await listDocuments(env)).find((item) => item.id === id);
   if (!document) throw new Error("document not found");
   const object = await getDriveFile(env, document.key);
   if (!object) throw new Error("document object is missing");
   const bytes = new Uint8Array(await object.arrayBuffer());
-
-  if (document.contentType === "text/plain") {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
-    return { id, name: document.name, text: text.slice(0, MAX_EXTRACTED_CHARS), truncated: text.length > MAX_EXTRACTED_CHARS };
-  }
-  if (document.contentType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
-    return { id, name: document.name, ...extractDocxText(bytes) };
-  }
-  if (document.contentType === "application/pdf") {
-    const pdf = await getDocumentProxy(bytes);
-    try {
-      const pages = Math.min(pdf.numPages, MAX_PDF_PAGES);
-      const result = await extractText(pdf, { mergePages: true, pages: Array.from({ length: pages }, (_, index) => index + 1) });
-      const normalized = result.text.trim();
-      if (!normalized) throw new Error("No selectable text was found. This may be a scanned PDF; OCR is not available in this build.");
-      return { id, name: document.name, text: normalized.slice(0, MAX_EXTRACTED_CHARS), truncated: result.totalPages > pages || normalized.length > MAX_EXTRACTED_CHARS, pages: result.totalPages };
-    } catch (error) {
-      throw new Error(`PDF text extraction failed: ${error instanceof Error ? error.message.slice(0, 180) : "invalid PDF"}`);
-    }
-  }
-  throw new Error("unsupported document type");
+  const extracted = await extractDocumentTextFromBytes(document.contentType, bytes);
+  return { id, name: document.name, ...extracted };
 }
