@@ -1,5 +1,5 @@
 import type { Env, AIRequest, AIResponse } from "./types";
-import { providerAvailable, recordProviderResult, reserveCloudflareBudget, reserveDailyProviderRequest, reservePaidBudget } from "./budget";
+import { classifyProviderError, isGeminiHost, providerAvailable, recordProviderResult, reserveCloudflareBudget, reserveDailyProviderRequest, reservePaidBudget } from "./budget";
 
 type Provider = { name: string; model: string; run: () => Promise<string> };
 
@@ -96,11 +96,21 @@ async function openAICompatible(
   env: Env
 ): Promise<string> {
   const endpoint = providerEndpoint(baseUrl);
+  const configuredMaxTokens = Number(env.AI_MAX_OUTPUT_TOKENS || 800);
+  const geminiThinkingModel = isGeminiHost(baseUrl) && /gemini-2\.5-/i.test(model);
+  const geminiFlashNoThink = geminiThinkingModel && /gemini-2\.5-flash/i.test(model);
+  const bodyPayload: Record<string, unknown> = {
+    model,
+    messages: buildMessages(request),
+    max_tokens: geminiThinkingModel ? Math.max(configuredMaxTokens, 2048) : configuredMaxTokens,
+    temperature: 0.2,
+    ...(geminiFlashNoThink ? { reasoning_effort: "none" } : {})
+  };
   const response = await withTimeout((signal) => fetch(endpoint, {
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model, messages: buildMessages(request), max_tokens: Number(env.AI_MAX_OUTPUT_TOKENS || 800), temperature: 0.2 })
+    body: JSON.stringify(bodyPayload)
   }), timeoutMs(env));
   if (!response.ok) throw new Error(`Provider HTTP ${response.status}`);
   const data = await readJsonBounded(response) as { choices?: Array<{ message?: { content?: string } }> };
@@ -116,7 +126,6 @@ function makeWorkersProvider(env: Env, request: AIRequest, model: typeof CF_FAST
     run: async () => {
       const ai = env.AI;
       if (!ai) throw new Error("Workers AI binding is not available in this local configuration");
-      if (!(await reserveCloudflareBudget(env))) throw new Error("Cloudflare application budget threshold reached");
       const payload = {
         messages: buildMessages(request),
         max_tokens: Number(env.AI_MAX_OUTPUT_TOKENS || 800),
@@ -168,7 +177,10 @@ export async function runAI(env: Env, request: AIRequest): Promise<AIResponse> {
     if (!(await providerAvailable(env, providers[index].name))) continue;
     try {
       const provider = providers[index];
-      if (!provider.name.startsWith("cloudflare-workers-ai")) {
+      if (provider.name.startsWith("cloudflare-workers-ai")) {
+        if (!env.AI) continue;
+        if (!(await reserveCloudflareBudget(env))) continue;
+      } else {
         const slot = provider.name === "fallback-a" ? "fallback-a" : provider.name === "fallback-b" ? "fallback-b" : "paid-fallback";
         if (!(await reserveDailyProviderRequest(env, slot))) continue;
       }
@@ -176,9 +188,10 @@ export async function runAI(env: Env, request: AIRequest): Promise<AIResponse> {
       const text = await provider.run();
       await recordProviderResult(env, provider.name, true);
       return { text, provider: provider.name, model: provider.model, requestId: request.requestId, fallbackLevel: index };
-    } catch {
-      await recordProviderResult(env, providers[index].name, false);
-      console.error(JSON.stringify({ event: "ai_provider_failed", provider: providers[index].name, requestId: request.requestId, error: "provider_call_failed" }));
+    } catch (error) {
+      const errorCode = classifyProviderError(error);
+      await recordProviderResult(env, providers[index].name, false, errorCode);
+      console.error(JSON.stringify({ event: "ai_provider_failed", provider: providers[index].name, requestId: request.requestId, error: errorCode }));
     }
   }
 

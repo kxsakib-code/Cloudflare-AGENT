@@ -11,7 +11,7 @@ import { nextDocumentVersion } from "../src/documents";
 import { assessOpportunityQuality, extractExplicitMonthlyBDT, normalizeOpportunityUrl, screenOpportunityCandidate } from "../src/opportunities";
 import { buildMultipartUploadBody, deleteDriveFile, folderNameForCategory, getDriveFile, isGoogleDriveConfigured, isValidDriveFileId, moveDriveFileToCategory, uploadDriveFile } from "../src/google-drive";
 import { buildGmailMimeMessage, buildTrustedJobAlertQuery, bytesToBase64Url, isGmailConfigured, listRecentGmailMessages, sendGmailMessage, TRUSTED_JOB_ALERT_DOMAINS } from "../src/gmail";
-import { buildMessages, isHeavyReasoningTask } from "../src/providers";
+import { buildMessages, isHeavyReasoningTask, runAI } from "../src/providers";
 import { parsePersonaJson } from "../src/persona";
 import { analyzeImage, analyzeMultimodalMedia, detectImageMime } from "../src/vision";
 import { validateDocumentBytes } from "../src/documents";
@@ -1760,6 +1760,113 @@ describe("Telegram Multimedia & Multimodal AI Hardening", () => {
       expect(sentMessages[0]).toContain("Google Drive is not configured yet");
       expect(sentMessages[0]).toContain("Image analyzed via fallback-a-multimodal");
       expect(sentMessages[0]).toContain("110,000");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("Provider Health, Budget & Gemini 2.5 Hardening", () => {
+  it("skips Workers AI on budget threshold without tripping circuit breaker and disables Gemini 2.5 Flash thinking starvation", async () => {
+    const healthEvents: Array<{ provider: string; success: boolean; error?: string }> = [];
+    let capturedBody: Record<string, unknown> = {};
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (target.includes("generativelanguage.googleapis.com/v1beta/openai/chat/completions")) {
+        capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return Response.json({ choices: [{ message: { content: "Healthy Gemini reply" } }] });
+      }
+      throw new Error(`Unexpected fetch: ${target}`);
+    }) as typeof fetch;
+
+    const mockState = {
+      idFromName: () => ({} as DurableObjectId),
+      get: () => ({
+        fetch: async (reqUrl: string, init?: RequestInit) => {
+          if (reqUrl.endsWith("/provider-health") && init?.method === "POST") {
+            healthEvents.push(JSON.parse(String(init.body)) as { provider: string; success: boolean; error?: string });
+            return Response.json({ ok: true });
+          }
+          if (reqUrl.endsWith("/provider-health")) return Response.json({});
+          if (reqUrl.endsWith("/usage/reserve")) {
+            const body = JSON.parse(String(init?.body)) as { key: string };
+            if (body.key === "cloudflareEstimatedNeurons") return Response.json({ allowed: false }, { status: 429 });
+            return Response.json({ allowed: true });
+          }
+          return Response.json({ ok: true });
+        }
+      })
+    } as unknown as DurableObjectNamespace;
+
+    const env = {
+      AGENT_STATE: mockState,
+      AI: { run: async () => ({ response: "should not run" }) } as unknown as Ai,
+      AI_MAX_OUTPUT_TOKENS: "800",
+      FREE_FALLBACK_A_ENABLED: "true",
+      FREE_FALLBACK_A_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai",
+      FREE_FALLBACK_A_MODEL: "gemini-2.5-flash",
+      FREE_FALLBACK_A_API_KEY: "gem-secret"
+    } as Env;
+
+    try {
+      const res = await runAI(env, {
+        requestId: "req-budget-1",
+        mode: "career",
+        taskType: "chat",
+        instruction: "Say hello",
+        context: "Test context"
+      });
+      expect(res.provider).toBe("fallback-a");
+      expect(res.text).toBe("Healthy Gemini reply");
+      expect(capturedBody.reasoning_effort).toBe("none");
+      expect(Number(capturedBody.max_tokens)).toBeGreaterThanOrEqual(2048);
+      expect(healthEvents.some((e) => e.provider === "cloudflare-workers-ai" && !e.success)).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("records sanitized HTTP error codes in providerHealth when Gemini fails", async () => {
+    const healthEvents: Array<{ provider: string; success: boolean; error?: string }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("secret upstream body", { status: 429 })) as typeof fetch;
+
+    const mockState = {
+      idFromName: () => ({} as DurableObjectId),
+      get: () => ({
+        fetch: async (reqUrl: string, init?: RequestInit) => {
+          if (reqUrl.endsWith("/provider-health") && init?.method === "POST") {
+            healthEvents.push(JSON.parse(String(init.body)) as { provider: string; success: boolean; error?: string });
+            return Response.json({ ok: true });
+          }
+          if (reqUrl.endsWith("/provider-health")) return Response.json({});
+          if (reqUrl.endsWith("/usage/reserve")) return Response.json({ allowed: true });
+          return Response.json({ ok: true });
+        }
+      })
+    } as unknown as DurableObjectNamespace;
+
+    const env = {
+      AGENT_STATE: mockState,
+      FREE_FALLBACK_A_ENABLED: "true",
+      FREE_FALLBACK_A_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai",
+      FREE_FALLBACK_A_MODEL: "gemini-2.5-flash",
+      FREE_FALLBACK_A_API_KEY: "gem-secret"
+    } as Env;
+
+    try {
+      const res = await runAI(env, {
+        requestId: "req-err-429",
+        mode: "career",
+        taskType: "chat",
+        instruction: "Say hello",
+        context: "Test context"
+      });
+      expect(res.provider).toBe("deterministic-fallback");
+      expect(healthEvents).toEqual([
+        { provider: "fallback-a", success: false, error: "http_429" }
+      ]);
     } finally {
       globalThis.fetch = originalFetch;
     }

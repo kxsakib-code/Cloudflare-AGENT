@@ -240,9 +240,10 @@ export class PersonalAgentState implements DurableObject {
     }
     if (url.pathname === "/usage" && request.method === "POST") {
       const delta = (await request.json()) as Record<string, number>;
+      const today = new Date().toISOString().slice(0, 10);
       const usage = await this.getUsage();
       for (const [key, value] of Object.entries(delta)) usage[key] = (usage[key] ?? 0) + value;
-      await this.state.storage.put(USAGE_KEY, usage);
+      await this.state.storage.put(USAGE_KEY, { date: today, values: usage });
       return Response.json(usage);
     }
     if (url.pathname === "/usage/reserve" && request.method === "POST") {
@@ -258,15 +259,20 @@ export class PersonalAgentState implements DurableObject {
       return Response.json({ allowed: true, usage: current });
     }
     if (url.pathname === "/provider-health" && request.method === "GET") {
-      return Response.json(await this.state.storage.get<Record<string, { failures: number; unavailableUntil: number }>>(HEALTH_KEY) ?? {});
+      return Response.json(await this.state.storage.get<Record<string, { failures: number; unavailableUntil: number; lastError?: string; lastErrorAt?: string }>>(HEALTH_KEY) ?? {});
     }
     if (url.pathname === "/provider-health" && request.method === "POST") {
-      const body = await request.json() as { provider: string; success: boolean };
-      const health = await this.state.storage.get<Record<string, { failures: number; unavailableUntil: number }>>(HEALTH_KEY) ?? {};
+      const body = await request.json() as { provider: string; success: boolean; error?: string };
+      const health = await this.state.storage.get<Record<string, { failures: number; unavailableUntil: number; lastError?: string; lastErrorAt?: string }>>(HEALTH_KEY) ?? {};
       const current = health[body.provider] ?? { failures: 0, unavailableUntil: 0 };
+      const safeError = typeof body.error === "string" && /^[a-z0-9_:-]{1,64}$/.test(body.error) ? body.error : undefined;
       health[body.provider] = body.success
         ? { failures: 0, unavailableUntil: 0 }
-        : { failures: current.failures + 1, unavailableUntil: current.failures + 1 >= 3 ? Date.now() + 300000 : current.unavailableUntil };
+        : {
+            failures: current.failures + 1,
+            unavailableUntil: current.failures + 1 >= 3 ? Date.now() + 300000 : current.unavailableUntil,
+            ...(safeError ? { lastError: safeError, lastErrorAt: new Date().toISOString() } : current.lastError ? { lastError: current.lastError, lastErrorAt: current.lastErrorAt } : {})
+          };
       await this.state.storage.put(HEALTH_KEY, health);
       return Response.json(health[body.provider]);
     }

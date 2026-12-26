@@ -1,7 +1,7 @@
 import type { Env } from "./types";
 import { bytesToBase64 } from "./gmail";
 import { providerEndpoint } from "./providers";
-import { providerAvailable, recordProviderResult, reserveCloudflareBudget, reserveDailyProviderRequest } from "./budget";
+import { classifyProviderError, isGeminiHost, providerAvailable, recordProviderResult, reserveCloudflareBudget, reserveDailyProviderRequest } from "./budget";
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_CF_INLINE_BYTES = 1_500_000;
@@ -79,11 +79,7 @@ function collectExternalMultimodalSlots(env: Env): ExternalVisionSlot[] {
 }
 
 export function isGeminiUrl(baseUrl: string): boolean {
-  try {
-    return new URL(baseUrl).hostname === "generativelanguage.googleapis.com";
-  } catch {
-    return false;
-  }
+  return isGeminiHost(baseUrl);
 }
 
 async function callGeminiNativeMedia(
@@ -118,16 +114,18 @@ async function callGeminiNativeMedia(
           }
         ],
         generationConfig: {
-          maxOutputTokens: maxTokens,
-          temperature: 0.2
+          maxOutputTokens: /gemini-2\.5-/i.test(cleanModel) ? Math.max(maxTokens, 1536) : maxTokens,
+          temperature: 0.2,
+          ...(/gemini-2\.5-flash/i.test(cleanModel) ? { thinkingConfig: { thinkingBudget: 0 } } : {})
         }
       })
     });
     if (!res.ok) throw new Error(`Gemini multimodal HTTP ${res.status}`);
     const data = await res.json() as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
     };
     const text = (data.candidates?.[0]?.content?.parts || [])
+      .filter((p) => !p.thought)
       .map((p) => p.text || "")
       .join("\n")
       .trim();
@@ -197,13 +195,13 @@ export async function analyzeImage(
     if (!(await providerAvailable(env, slot.name))) continue;
     if (slot.budgetSlot && !(await reserveDailyProviderRequest(env, slot.budgetSlot))) continue;
     try {
-      const text = slot.name === "vision-external" || !isGeminiUrl(slot.baseUrl)
-        ? await callOpenAICompatibleVision(slot, dataUrl, prompt, maxTokens, timeoutMs)
-        : await callGeminiNativeMedia(slot, mime, base64, prompt, maxTokens, timeoutMs);
+      const text = isGeminiUrl(slot.baseUrl)
+        ? await callGeminiNativeMedia(slot, mime, base64, prompt, maxTokens, timeoutMs)
+        : await callOpenAICompatibleVision(slot, dataUrl, prompt, maxTokens, timeoutMs);
       await recordProviderResult(env, slot.name, true);
       return { text, provider: slot.name, model: slot.model, requestId };
-    } catch {
-      await recordProviderResult(env, slot.name, false);
+    } catch (error) {
+      await recordProviderResult(env, slot.name, false, classifyProviderError(error));
     }
   }
 
@@ -233,7 +231,7 @@ export async function analyzeImage(
     await recordProviderResult(env, "cloudflare-workers-ai-vision", true);
     return { text, provider: "cloudflare-workers-ai-vision", model: CF_VISION_MODEL, requestId };
   } catch (error) {
-    await recordProviderResult(env, "cloudflare-workers-ai-vision", false);
+    await recordProviderResult(env, "cloudflare-workers-ai-vision", false, classifyProviderError(error));
     throw new Error(error instanceof Error ? error.message : "Vision analysis failed");
   }
 }
@@ -263,8 +261,8 @@ export async function analyzeMultimodalMedia(
       const text = await callGeminiNativeMedia(slot, input.mimeType, base64, prompt, maxTokens, timeoutMs);
       await recordProviderResult(env, slot.name, true);
       return { text, provider: slot.name, model: slot.model, requestId };
-    } catch {
-      await recordProviderResult(env, slot.name, false);
+    } catch (error) {
+      await recordProviderResult(env, slot.name, false, classifyProviderError(error));
     }
   }
 
@@ -280,8 +278,8 @@ export async function analyzeMultimodalMedia(
           await recordProviderResult(env, "cloudflare-workers-ai-whisper", true);
           return { text, provider: "cloudflare-workers-ai-whisper", model: CF_AUDIO_MODEL, requestId };
         }
-      } catch {
-        await recordProviderResult(env, "cloudflare-workers-ai-whisper", false);
+      } catch (error) {
+        await recordProviderResult(env, "cloudflare-workers-ai-whisper", false, classifyProviderError(error));
       }
     }
   }
